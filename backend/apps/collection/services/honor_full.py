@@ -512,8 +512,6 @@ def run_honor_full_chunk(
                 retry_count += 1
             checkpoint["retry_count"] = retry_count
         checkpoint["current_thread_id"] = ""
-        if not candidates and phase == "collection":
-            checkpoint["phase"] = "verification"
         if task.discovered_threads.filter(status=DiscoveryStatus.PENDING).exists():
             return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
         if task.discovered_threads.filter(status=DiscoveryStatus.FAILED, attempts__lt=max_attempts).exists():
