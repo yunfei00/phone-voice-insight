@@ -133,6 +133,16 @@ class ReviewRecord(TimeStampedModel):
         return f"{self.get_record_type_display()} #{self.external_id or self.pk}"
 
 
+class ReviewDiscovery(TimeStampedModel):
+    """Additional collection provenance; the original owner stays on ReviewRecord."""
+
+    review = models.ForeignKey(ReviewRecord, on_delete=models.CASCADE, related_name="discoveries")
+    source_target = models.ForeignKey(SourceTarget, on_delete=models.CASCADE, related_name="review_discoveries")
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=("review", "source_target"), name="uniq_review_discovery_target")]
+
+
 class ReviewQuality(TimeStampedModel):
     review = models.OneToOneField(
         ReviewRecord,

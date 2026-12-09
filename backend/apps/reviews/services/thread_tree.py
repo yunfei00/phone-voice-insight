@@ -59,11 +59,13 @@ def _associated_replies() -> QuerySet[ReviewRecord]:
     return (
         ReviewRecord.objects.filter(
             source_id=OuterRef("source_id"),
-            product_id=OuterRef("product_id"),
             record_type__in=_REPLY_TYPES,
         )
         .annotate(reply_thread_id=KeyTextTransform("thread_id", "raw_data"))
-        .filter(Q(reply_thread_id=OuterRef("thread_id_value")) | Q(parent_external_id=OuterRef("external_id")))
+        .filter(
+            Q(product_id=OuterRef("product_id")) | Q(source__code="HONOR_CLUB"),
+            Q(reply_thread_id=OuterRef("thread_id_value")) | Q(parent_external_id=OuterRef("external_id")),
+        )
     )
 
 
@@ -185,10 +187,13 @@ def replies_for_thread(thread: ReviewRecord) -> list[ReviewRecord]:
     thread_id = str(thread.raw_data.get("thread_id", ""))
     base = ReviewRecord.objects.filter(
         source_id=thread.source_id,
-        product_id=thread.product_id,
         record_type__in=_REPLY_TYPES,
     )
-    association = Q(parent_external_id=thread.external_id)
+    if thread.source.code != "HONOR_CLUB":
+        base = base.filter(product_id=thread.product_id)
+    association = Q(pk__in=[])
+    if thread.external_id:
+        association |= Q(parent_external_id=thread.external_id)
     if thread_id:
         association |= Q(raw_data__thread_id=thread_id)
     records = list(base.filter(association).order_by("published_at", "id"))

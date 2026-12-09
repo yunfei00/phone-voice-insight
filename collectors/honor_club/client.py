@@ -16,6 +16,8 @@ from collectors.base import CollectorError
 HONOR_HOST = "club.honor.com"
 DEFAULT_USER_AGENT = "PhoneVoiceInsightPoC/0.2 (public-page low-frequency collector)"
 _ALLOWED_PATH_PATTERN = re.compile(r"^/cn/(?:threadtopic-\d+-\d+|thread-\d+-\d+-\d+)\.html$")
+FORUM_PATH_PATTERN = re.compile(r"^/cn/forum-(5268|4508)-(\d+)\.html$")
+_FORUM_QUERIES = {"", "filter=dateline", "filter=lastpost"}
 _REDIRECT_STATUSES = {301, 302, 303, 307, 308}
 _MAX_REDIRECTS = 3
 _MAX_RESPONSE_BYTES = 2 * 1024 * 1024
@@ -60,6 +62,10 @@ def validate_honor_url(url: str) -> tuple[bool, str]:
         pass
     else:
         return False, "不允许 IP 地址目标"
+    if FORUM_PATH_PATTERN.fullmatch(parsed.path):
+        if parsed.query not in _FORUM_QUERIES or parsed.fragment:
+            return False, "版块 URL 包含未验证的参数"
+        return True, ""
     if not _ALLOWED_PATH_PATTERN.fullmatch(parsed.path):
         return False, "只允许荣耀话题页或帖子详情页"
     if parsed.query or parsed.fragment:
@@ -75,6 +81,10 @@ def _safe_redirect_url(url: str) -> tuple[str, str]:
         raise CollectorError("荣耀俱乐部返回无效跳转地址", code="UNEXPECTED_REDIRECT") from exc
 
     path = parsed.path
+    if FORUM_PATH_PATTERN.fullmatch(path):
+        if not validate_honor_url(url)[0]:
+            raise CollectorError("荣耀俱乐部发生异常版块跳转", code="UNEXPECTED_REDIRECT")
+        return url, url
     if path.startswith("/cn/cn/thread-"):
         path = path.removeprefix("/cn")
     if parsed.fragment or parsed.query not in {"", "mobile=2"}:

@@ -1,14 +1,19 @@
 import django_filters
-from django.db.models import QuerySet
+from django.db.models import Exists, OuterRef, Q, QuerySet
 
-from apps.reviews.models import ReviewQuality, ReviewRecord
+from apps.reviews.models import ReviewDiscovery, ReviewQuality, ReviewRecord
 
 
 class ReviewRecordFilter(django_filters.FilterSet):
     source = django_filters.CharFilter(method="filter_source")
     rating = django_filters.NumberFilter(field_name="rating")
     source_region = django_filters.CharFilter(method="filter_region")
-    source_target = django_filters.NumberFilter(field_name="source_target_id")
+    source_target = django_filters.NumberFilter(method="filter_source_target")
+
+    def filter_source_target(self, queryset: QuerySet[ReviewRecord], name: str, value: int) -> QuerySet[ReviewRecord]:
+        del name
+        discovery = ReviewDiscovery.objects.filter(review_id=OuterRef("pk"), source_target_id=value)
+        return queryset.filter(Q(source_target_id=value) | Exists(discovery))
 
     def filter_region(self, queryset: QuerySet[ReviewRecord], name: str, value: str) -> QuerySet[ReviewRecord]:
         del name

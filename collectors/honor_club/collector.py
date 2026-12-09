@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from datetime import UTC, datetime
 from typing import Any
+from urllib.parse import urlparse
 
 from collectors.base import (
     BaseCollector,
@@ -16,9 +17,9 @@ from collectors.base import (
     RawRecord,
     ValidationResult,
 )
-from collectors.honor_club.client import HonorClubClient, validate_honor_url
+from collectors.honor_club.client import FORUM_PATH_PATTERN, HonorClubClient, validate_honor_url
 from collectors.honor_club.normalizer import normalize_honor_record
-from collectors.honor_club.parser import parse_thread_page, parse_topic_page
+from collectors.honor_club.parser import parse_forum_page, parse_thread_page, parse_topic_page
 
 _TOPIC_ID_PATTERN = re.compile(r"threadtopic-(\d+)-\d+\.html")
 
@@ -60,7 +61,14 @@ class HonorClubCollector(BaseCollector):
             raise CollectorError("; ".join(validation.errors), code="INVALID_TARGET")
 
         page_kind = str(request.checkpoint.metadata.get("page_kind", "topic"))
-        if page_kind == "topic":
+        target_url = urlparse(request.target.target_url)
+        forum = FORUM_PATH_PATTERN.fullmatch(target_url.path)
+        if page_kind in {"topic", "forum"} and forum:
+            forum_id = int(forum.group(1))
+            page_kind = "forum"
+            query = target_url.query or "filter=dateline"
+            url = f"https://club.honor.com/cn/forum-{forum_id}-{request.checkpoint.page}.html?{query}"
+        elif page_kind == "topic":
             match = _TOPIC_ID_PATTERN.search(request.target.target_url)
             if not match:
                 raise CollectorError("无法从目标 URL 解析 topic id", code="INVALID_TARGET")
@@ -87,6 +95,7 @@ class HonorClubCollector(BaseCollector):
             metadata={
                 **request.checkpoint.metadata,
                 "page_kind": page_kind,
+                **({"forum_id": int(forum.group(1))} if forum else {}),
                 "request_url": response.url,
                 "http_status": response.status_code,
                 "elapsed_ms": response.elapsed_ms,
@@ -99,6 +108,8 @@ class HonorClubCollector(BaseCollector):
         else:
             html = raw_page.content
         page_kind = str(raw_page.metadata.get("page_kind", "topic"))
+        if page_kind == "forum":
+            return parse_forum_page(html, forum_id=int(raw_page.metadata["forum_id"]))
         if page_kind == "topic":
             topic_id = _positive_int(raw_page.metadata.get("topic_id", 595), default=595, maximum=999999)
             return parse_topic_page(html, topic_id=topic_id)

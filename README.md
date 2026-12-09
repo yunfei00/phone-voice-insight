@@ -8,6 +8,10 @@ Phase 5 的配置、命令和执行闸门见 [AI 结构化分析](docs/ai-analys
 
 ## 当前范围
 
+荣耀俱乐部多入口升级见 [公开页面调查](docs/honor-multi-source-discovery.md)、
+[数据保护设计](docs/honor-multi-source-design.md) 和 [阶段验收](docs/honor-multi-source-acceptance.md)。
+新增版块尚未启用正式共享采集任务。
+
 Phase 1 已交付可运行的 Monorepo 基础框架。Phase 2 已完成荣耀俱乐部公开页面的低频采集 PoC 和 2 页/20 帖门禁。Phase 3 京东评价采集因外部访问限制正式标记为 **POSTPONED**：已有失败关闭框架和探测能力会保留，但第一版不再依赖京东数据。Phase 4 已完成荣耀俱乐部数据治理、10 页安全扩容和真实增量边界验收。
 
 当前不包含登录/验证码或反爬绕过、AI 模型调用、Embedding/聚类、RAG、正式评分、付费权限和 Kubernetes。未现场验证的京东 endpoint 会明确失败，不生成虚假反馈或分析结果。
