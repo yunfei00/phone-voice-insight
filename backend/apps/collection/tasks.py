@@ -145,7 +145,20 @@ def run_collection_task(_self: Task, task_id: int, dispatch_token: str | None = 
             try:
                 from apps.reviews.tasks import run_automatic_voice_pipeline
 
-                run_automatic_voice_pipeline.delay(task.source_target.product_id, source_id)
+                product_id = task.source_target.product_id
+                if product_id is not None:
+                    run_automatic_voice_pipeline.delay(product_id, source_id)
+                else:
+                    from apps.reviews.models import ReviewRecord
+
+                    product_ids = (
+                        ReviewRecord.objects.filter(source_target_id=task.source_target_id)
+                        .order_by()
+                        .values_list("product_id", flat=True)
+                        .distinct()
+                    )
+                    for matched_product_id in product_ids:
+                        run_automatic_voice_pipeline.delay(matched_product_id, source_id)
             except Exception:
                 logger.exception("automatic_pipeline_dispatch_failed collection_task_id=%s", task_id)
         dispatch_next_source_task(source_id, force=True)

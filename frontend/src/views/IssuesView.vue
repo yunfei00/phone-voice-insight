@@ -8,6 +8,7 @@ import {
   savePagePreference,
   getDashboardIssue,
   getDashboardIssues,
+  getSources,
   getTaxonomy,
 } from '@/api'
 import DashboardFilters from '@/components/DashboardFilters.vue'
@@ -16,6 +17,7 @@ import type {
   DashboardIssue,
   DashboardIssueDetail,
   TaxonomyTag,
+  SourceTarget,
 } from '@/types/api'
 
 const route = useRoute()
@@ -23,6 +25,7 @@ const router = useRouter()
 const filters = ref<FilterValues>({
   product_id: route.query.product_id ? Number(route.query.product_id) : undefined,
   source_id: route.query.source_id ? Number(route.query.source_id) : undefined,
+  source_target_id: route.query.source_target_id ? Number(route.query.source_target_id) : undefined,
   start_date: String(route.query.start_date || ''),
   end_date: String(route.query.end_date || ''),
 })
@@ -31,6 +34,7 @@ const category = ref(String(route.query.category || ''))
 const severity = ref('')
 const ordering = ref('-feedback_count')
 const domains = ref<TaxonomyTag[]>([])
+const entries = ref<SourceTarget[]>([])
 const rows = ref<DashboardIssue[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -112,7 +116,7 @@ onMounted(async () => {
   try {
     const saved = await getPagePreference('issues')
     const query = route.query
-    for (const key of ['product_id', 'source_id'] as const) {
+    for (const key of ['product_id', 'source_id', 'source_target_id'] as const) {
       if (query[key] === undefined && typeof saved[key] === 'number')
         filters.value[key] = saved[key] as number
     }
@@ -129,6 +133,13 @@ onMounted(async () => {
     /* preferences are optional */
   }
   domains.value = (await getTaxonomy()).domains
+  try {
+    entries.value = (await getSources({ page_size: 100 })).results.flatMap(
+      (source) => source.targets,
+    )
+  } catch {
+    // Existing issue filters work independently of the entry list.
+  }
   await load()
 })
 </script>
@@ -153,6 +164,24 @@ onMounted(async () => {
         "
       />
       <div class="issue-filters">
+        <el-select
+          v-model="filters.source_target_id"
+          clearable
+          placeholder="全部采集入口"
+          @change="
+            () => {
+              page = 1
+              load()
+            }
+          "
+        >
+          <el-option
+            v-for="entry in entries"
+            :key="entry.id"
+            :label="entry.name"
+            :value="entry.id"
+          />
+        </el-select>
         <el-select v-model="category" clearable placeholder="一级分类" @change="load"
           ><el-option
             v-for="item in domains"

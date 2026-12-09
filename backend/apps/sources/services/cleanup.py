@@ -39,7 +39,7 @@ def cleanup_preview(target: SourceTarget) -> dict[str, Any]:
     return {
         "source_target_id": target.id,
         "product_id": target.product_id,
-        "product_name": target.product.name,
+        "product_name": target.product.name if target.product else "自动识别",
         "source_name": target.source.name,
         "target_name": target.name,
         "target_url": target.target_url,
@@ -88,7 +88,7 @@ def _write_audit(
         source_target=target,
         source_target_id_snapshot=target.id,
         product_id_snapshot=target.product_id,
-        product_name=target.product.name,
+        product_name=target.product.name if target.product else "自动识别",
         source_name=target.source.name,
         target_url=target.target_url,
         result=result,
@@ -100,8 +100,10 @@ def _write_audit(
 def execute_cleanup(target_id: int, operator: Any) -> dict[str, Any]:
     try:
         with transaction.atomic():
-            target = SourceTarget.objects.select_for_update().select_related("product", "source").get(pk=target_id)
+            target = SourceTarget.objects.select_for_update().select_related("source").get(pk=target_id)
             preview = cleanup_preview(target)
+            if target.product_id is None:
+                raise CleanupBlocked("共享版块的清理需要逐条审计; 已保留所有记录")
             all_task_ids = list(target.collection_tasks.values_list("id", flat=True))
             active_ids = list(target.collection_tasks.filter(status__in=ACTIVE_COLLECTION).values_list("id", flat=True))
             lease = CollectionSourceLease.objects.select_for_update().filter(source=target.source).first()

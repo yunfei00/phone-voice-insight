@@ -2,18 +2,22 @@
 
 from __future__ import annotations
 
+import shutil
 from dataclasses import dataclass
 from typing import Any
 from uuid import UUID
 
 from collectors.base import BaseCollector, CollectionCheckpoint, CollectionRequest, CollectorError, CollectorTarget
+from collectors.honor_club.date_parser import parse_honor_datetime
 from collectors.honor_club.normalizer import is_product_related
 from collectors.honor_club.parser import (
+    extract_forum_page_count,
     extract_thread_page_count,
     extract_topic_page_count,
     is_valid_thread_page,
     is_valid_topic_page,
 )
+from django.utils.dateparse import parse_date
 
 from apps.collection.models import CollectionDiscoveredThread, CollectionTask, DiscoveryStatus
 from apps.collection.services.orchestration import refresh_source_lease
@@ -111,7 +115,7 @@ def _collect_one_thread(
         records = collector.parse_records(raw_page)
         if not records:
             raise CollectorError(f"帖子 {item.thread_id} 第 {page_number} 页无记录", code="EMPTY_THREAD")
-        if page_number == 1:
+        if page_number == 1 and source_target.product_id is not None:
             thread_payload = records[0].payload
             raw_data = thread_payload.get("raw_data", {})
             topic_tags = raw_data.get("topic_tags", []) if isinstance(raw_data, dict) else []
@@ -233,6 +237,18 @@ def run_honor_full_chunk(
     inserted = duplicates = failed = 0
     retry_count = int(checkpoint.get("retry_count", 0))
     config = target.config
+    shared = source_target.product_id is None
+    if shared:
+        disk = shutil.disk_usage("/")
+        minimum_gib = _config_int(config, "min_free_gib", 5, 100)
+        if disk.free < minimum_gib * 1024**3 or disk.used * 10 >= disk.total * 9:
+            raise CollectorError("磁盘空间低于采集阈值; 检查点已保留", code="DISK_GUARD")
+        range_start = parse_date(str(config["start_date"])) if config.get("start_date") else None
+        range_end = parse_date(str(config["end_date"])) if config.get("end_date") else None
+        if range_start and range_end and range_start > range_end:
+            raise CollectorError("采集开始日期晚于结束日期", code="INVALID_DATE_RANGE")
+    else:
+        range_start = range_end = None
 
     if phase == "discovery":
         next_page = int(checkpoint.get("next_topic_page", 1))
@@ -254,14 +270,32 @@ def run_honor_full_chunk(
             )
             refresh_source_lease(task.id, execution_token)
             html = _raw_text(raw_page)
-            if not is_valid_topic_page(html):
+            if shared:
+                from urllib.parse import urlparse
+
+                forum_id = int(raw_page.metadata["forum_id"])
+                query = urlparse(str(raw_page.metadata["request_url"])).query
+                if page_number == 1:
+                    advertised = extract_forum_page_count(html, forum_id=forum_id, query=query)
+                    if advertised is None:
+                        raise CollectorError("无法确认版块分页边界", code="FORUM_PAGINATION_UNKNOWN")
+                    if task.task_type == "INCREMENTAL":
+                        expected_pages = min(advertised, task.requested_pages or 5)
+                    else:
+                        expected_pages = advertised
+                    if expected_pages > fallback_limit:
+                        raise CollectorError("版块分页超过安全上限", code="FORUM_PAGE_LIMIT")
+                    page_count_reliable = True
+            elif not is_valid_topic_page(html):
                 raise CollectorError(
                     f"话题第 {page_number} 页不是有效内容页", code="INVALID_TOPIC_PAGE", retryable=True
                 )
-            if page_number == 1:
+            if page_number == 1 and not shared:
                 expected_pages = extract_topic_page_count(html, topic_id=int(config.get("topic_id", 595)))
             records = collector.parse_records(raw_page)
-            if page_number == 1:
+            if shared and not records:
+                raise CollectorError("版块页面未返回可识别帖子", code="INVALID_FORUM_PAGE")
+            if page_number == 1 and not shared:
                 page_count_reliable = expected_pages > 1 or not records
                 if not page_count_reliable:
                     expected_pages = 0
@@ -294,6 +328,14 @@ def run_honor_full_chunk(
             created_on_page = 0
             for position, record in enumerate(records):
                 data = dict(record.payload)
+                if range_start or range_end:
+                    published = parse_honor_datetime(
+                        str(data.get("published_at_raw", "")), reference=raw_page.fetched_at
+                    )
+                    if published is not None and (
+                        (range_start and published.date() < range_start) or (range_end and published.date() > range_end)
+                    ):
+                        continue
                 _, created = CollectionDiscoveredThread.objects.update_or_create(
                     task=task,
                     thread_id=str(data["thread_id"]),
@@ -347,7 +389,22 @@ def run_honor_full_chunk(
             candidates_query = task.discovered_threads.filter(status=DiscoveryStatus.PENDING)
         else:
             candidates_query = task.discovered_threads.filter(status=DiscoveryStatus.FAILED, attempts__lt=max_attempts)
-        candidates = list(candidates_query.order_by("attempts", "topic_page", "position")[:chunk_size])
+        order = ["attempts", "topic_page", "position"]
+        if shared:
+            from django.db.models import Case, Value, When
+
+            priority = [str(item) for item in config.get("category_priority", [])][:20]
+            if priority:
+                categories = Case(
+                    *(
+                        When(listing_data__forum_category_id=category, then=Value(index))
+                        for index, category in enumerate(priority)
+                    ),
+                    default=Value(len(priority)),
+                )
+                candidates_query = candidates_query.annotate(category_order=categories)
+                order.insert(1, "category_order")
+        candidates = list(candidates_query.order_by(*order)[:chunk_size])
         for item in candidates:
             check_collection_stop(task.id)
             checkpoint["current_thread_id"] = item.thread_id
@@ -367,12 +424,14 @@ def run_honor_full_chunk(
                 elif matched:
                     item.status = DiscoveryStatus.SUCCESS
                     item.source_reported_reply_count = parse_human_count(item.listing_data.get("reply_count"))
-                    item.collected_reply_count = ReviewRecord.objects.filter(
+                    replies = ReviewRecord.objects.filter(
                         source=source_target.source,
-                        product=source_target.product,
                         record_type__in=("REPLY", "OFFICIAL_REPLY"),
                         raw_data__thread_id=item.thread_id,
-                    ).count()
+                    )
+                    if not shared:
+                        replies = replies.filter(product=source_target.product)
+                    item.collected_reply_count = replies.count()
                 else:
                     item.status = DiscoveryStatus.SKIPPED
                 item.last_error = ""
@@ -426,6 +485,11 @@ def run_honor_full_chunk(
         checkpoint["phase"] = "verification"
 
     report = _verification_report(task, checkpoint, retry_count)
+    if shared and report["access_blocked_skipped_threads"]:
+        report["completion_verified"] = False
+    if shared:
+        report["scope"] = "advertised_pages" if task.task_type == "FULL" else "overlap_window"
+        report["disk_guard"] = "OK"
     return FullChunkResult(
         checkpoint={**checkpoint, "phase": "completed", "completed": True},
         inserted=inserted,

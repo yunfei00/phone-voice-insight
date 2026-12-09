@@ -23,6 +23,7 @@ def make_review(
     region_evidence: str = "",
     raw_data: dict[str, object] | None = None,
 ) -> ReviewRecord:
+    assert source_target.product is not None
     return ReviewRecord.objects.create(
         source=source_target.source,
         source_target=source_target,
@@ -138,6 +139,7 @@ def test_persistence_uses_explicit_ip_location_evidence(source_target: SourceTar
         ),
     )
 
+    assert result.review is not None
     assert result.review.source_region == "广东"
     assert result.review.region_evidence == "public_ip_region"
 

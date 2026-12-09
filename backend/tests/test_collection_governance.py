@@ -87,6 +87,7 @@ def test_honor_source_lease_serializes_different_targets(source_target: SourceTa
     )
     source_target.source = honor_source
     source_target.save(update_fields=("source", "updated_at"))
+    assert source_target.product is not None
     second_product = Product.objects.create(
         brand=source_target.product.brand,
         name="荣耀 Power",
@@ -112,6 +113,7 @@ def test_same_source_tasks_are_dispatched_in_creation_order(
     source_target: SourceTarget,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    assert source_target.product is not None
     second_product = Product.objects.create(
         brand=source_target.product.brand,
         name="荣耀 Power",
@@ -153,6 +155,7 @@ def test_same_source_tasks_are_dispatched_in_creation_order(
 
 @pytest.mark.django_db
 def test_live_source_lease_keeps_other_product_waiting(source_target: SourceTarget) -> None:
+    assert source_target.product is not None
     second_product = Product.objects.create(
         brand=source_target.product.brand,
         name="荣耀 Power",
@@ -323,6 +326,7 @@ def test_existing_thread_refreshes_dynamic_metadata_without_rewriting_content(so
             raw_data={"view_count": "150", "reply_count": "12", "like_count": "4"},
         ),
     )
+    assert created.review is not None
     record = ReviewRecord.objects.get(pk=created.review.id)
     assert not refreshed.inserted and refreshed.updated
     assert record.title == "修正标题"

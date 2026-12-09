@@ -1,11 +1,15 @@
+from urllib.parse import urlparse
+
+from collectors.honor_club.client import FORUM_PATH_PATTERN, validate_honor_url
+from django.conf import settings
 from rest_framework import serializers
 
 from apps.collection.models import CollectionStatus, CollectionTargetState, CollectionTargetStatus
-from apps.sources.models import DataSource, SourceTarget
+from apps.sources.models import FORUM_TARGET_TYPES, DataSource, SourceTarget, TargetType
 
 
 class SourceTargetSerializer(serializers.ModelSerializer):
-    product_name = serializers.CharField(source="product.name", read_only=True)
+    product_name = serializers.CharField(source="product.name", read_only=True, default="自动识别")
 
     class Meta:
         model = SourceTarget
@@ -33,6 +37,34 @@ class SourceTargetSerializer(serializers.ModelSerializer):
             "validation_error_message",
             "validation_report",
         )
+
+    def validate(self, attrs: dict[str, object]) -> dict[str, object]:
+        kind = attrs.get("target_type", getattr(self.instance, "target_type", None))
+        product = attrs.get("product", getattr(self.instance, "product", None))
+        if kind in FORUM_TARGET_TYPES:
+            source = attrs.get("source", getattr(self.instance, "source", None))
+            url = str(attrs.get("target_url", getattr(self.instance, "target_url", "")))
+            expected = "5268" if kind == TargetType.PRODUCT_FORUM else "4508"
+            if product is not None or getattr(source, "code", None) != "HONOR_CLUB":
+                raise serializers.ValidationError("共享版块必须属于荣耀俱乐部且不绑定产品")
+            if not validate_honor_url(url)[0]:
+                raise serializers.ValidationError("共享版块网址不合法")
+            match = FORUM_PATH_PATTERN.fullmatch(urlparse(url).path)
+            if match is None or match.groups() != (expected, "1"):
+                raise serializers.ValidationError("共享版块必须使用与类型匹配的首页")
+            if not settings.HONOR_SHARED_COLLECTION_AUTHORIZED:
+                if attrs.get("is_active"):
+                    raise serializers.ValidationError("共享版块尚未取得自动化采集授权")
+                attrs["is_active"] = False
+        elif product is None:
+            raise serializers.ValidationError("该类型入口必须关联产品")
+        if (
+            self.instance
+            and kind != self.instance.target_type
+            and (kind in FORUM_TARGET_TYPES or self.instance.target_type in FORUM_TARGET_TYPES)
+        ):
+            raise serializers.ValidationError("不可将已有入口转换为共享版块或反向转换")
+        return attrs
 
     def update(self, instance: SourceTarget, validated_data: dict[str, object]) -> SourceTarget:
         old_url = instance.target_url

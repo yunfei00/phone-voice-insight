@@ -78,12 +78,20 @@ def _int_config(config: dict[str, Any], name: str, default: int, maximum: int) -
 
 
 def _build_collector_target(source_target: SourceTarget, *, target_url: str | None = None) -> CollectorTarget:
+    if source_target.product is None:
+        return CollectorTarget(
+            source_code=source_target.source.code,
+            product_code="",
+            target_url=target_url or source_target.target_url,
+            external_id=source_target.external_id,
+            config=dict(source_target.config_json),
+        )
     aliases = list(ProductAlias.objects.filter(product=source_target.product).values_list("alias", flat=True))
     if source_target.product.name not in aliases:
         aliases.append(source_target.product.name)
     config = dict(source_target.config_json)
     config["product_aliases"] = aliases
-    sibling_products = source_target.product.brand.products.exclude(pk=source_target.product_id).prefetch_related(
+    sibling_products = source_target.product.brand.products.exclude(pk=source_target.product.pk).prefetch_related(
         "aliases"
     )
     excluded_aliases: list[str] = []
@@ -108,12 +116,9 @@ def _start_run(task_id: int, dispatch_token: UUID) -> tuple[CollectionTask, Coll
         from apps.sources.models import DataSource
 
         DataSource.objects.select_for_update().get(pk=candidate.source_target.source_id)
-        Product.objects.select_for_update().get(pk=candidate.source_target.product_id)
-        task = (
-            CollectionTask.objects.select_for_update()
-            .select_related("source_target__source", "source_target__product")
-            .get(pk=task_id)
-        )
+        if candidate.source_target.product_id is not None:
+            Product.objects.select_for_update().get(pk=candidate.source_target.product_id)
+        task = CollectionTask.objects.select_for_update().select_related("source_target__source").get(pk=task_id)
         if task.status in (CollectionStatus.STOPPING, CollectionStatus.CANCELLED):
             raise CollectionStopRequested()
         if task.status != CollectionStatus.PENDING or task.dispatch_token != dispatch_token:
@@ -495,7 +500,7 @@ def _collect_jd_pages(
                 if result.inserted:
                     inserted += 1
                     type_counts[normalized.record_type] += 1
-                    if len(samples) < 10:
+                    if result.review is not None and len(samples) < 10:
                         samples.append(_sample_review(normalized, result.review.id))
                 else:
                     skipped += 1
@@ -555,6 +560,10 @@ def run_collection(
         return CollectionSummary(0, 0, 0, 0, {}, [], completed=False)
     source_target = task.source_target
     try:
+        from apps.collection.services.orchestration import shared_collection_allowed
+
+        if not shared_collection_allowed(source_target):
+            raise CollectorError("共享版块尚未取得自动化采集授权", code="AUTHORIZATION_REQUIRED")
         collector = get_collector(source_target.source.code)
     except Exception as exc:
         message = f"{exc.code}: {exc}" if isinstance(exc, CollectorError) else f"COLLECTION_ERROR: {exc}"
@@ -588,7 +597,7 @@ def run_collection(
             _finish_failed(task.id, run.id, message)
             raise
 
-    if task.task_type == CollectionTaskType.FULL:
+    if task.task_type == CollectionTaskType.FULL or source_target.product_id is None:
         try:
             check_collection_stop(task.id)
             chunk = run_honor_full_chunk(
@@ -882,7 +891,7 @@ def run_collection(
                             if normalized.record_type == "THREAD":
                                 new_threads += 1
                             type_counts[normalized.record_type] += 1
-                            if len(samples) < 10:
+                            if result.review is not None and len(samples) < 10:
                                 samples.append(
                                     {
                                         "id": result.review.id,

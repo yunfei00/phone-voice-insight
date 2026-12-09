@@ -120,6 +120,25 @@ def parse_forum_page(html: str, *, forum_id: int) -> list[RawRecord]:
     return rows
 
 
+def extract_forum_page_count(html: str, *, forum_id: int, query: str) -> int | None:
+    soup = BeautifulSoup(html, "html.parser")
+    pattern = re.compile(rf"/cn/forum-{forum_id}-([1-9]\d*)\.html")
+    pages: set[int] = set()
+    for anchor in soup.select("#fd_page_top a[href], #fd_page_bottom a[href]"):
+        try:
+            url = urlparse(urljoin("https://club.honor.com/cn/", str(anchor["href"])))
+        except ValueError:
+            continue
+        if (
+            url.scheme == "https"
+            and url.netloc == "club.honor.com"
+            and url.query == query
+            and (match := pattern.fullmatch(url.path))
+        ):
+            pages.add(int(match.group(1)))
+    return max(pages, default=None)
+
+
 def parse_topic_page(html: str, *, topic_id: int) -> list[RawRecord]:
     soup = BeautifulSoup(html, "html.parser")
     containers: list[Tag] = list(soup.select("#threadlist .gm-hlink"))

@@ -1,16 +1,26 @@
 from __future__ import annotations
 
+from collections import Counter
+from io import StringIO
+from types import SimpleNamespace
+
+import httpx
 import pytest
 from collectors.base import NormalizedReview
-from collectors.honor_club.client import validate_honor_url
+from collectors.honor_club.client import HonorClubClient, validate_honor_url
+from collectors.honor_club.collector import HonorClubCollector
 from collectors.honor_club.parser import extract_thread_page_count, parse_forum_page, parse_thread_page
 from collectors.honor_club.product_identity import identify_product
 from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.test import override_settings
 from rest_framework.test import APIClient
 
+from apps.collection.services.collection_runner import run_collection
+from apps.collection.services.orchestration import create_collection_task
 from apps.collection.services.review_persistence import persist_review
 from apps.products.models import Product
-from apps.reviews.models import ReviewDiscovery
+from apps.reviews.models import PendingHonorReview, ReviewDiscovery, ReviewRecord
 from apps.sources.models import DataSource, SourceTarget
 from apps.sources.services.cleanup import CleanupBlocked, cleanup_preview, execute_cleanup
 
@@ -116,10 +126,11 @@ def test_discovery_preserves_owner_and_blocks_unsafe_cleanup(
         external_id="thread:123", parent_external_id=None, record_type="THREAD", title="主题", content="正文"
     )
     canonical = persist_review(source_target, review).review
+    assert canonical is not None
     for _ in range(2):
         result = persist_review(other, review)
         assert not result.inserted
-        assert result.review.pk == canonical.pk
+        assert result.review is not None and result.review.pk == canonical.pk
     canonical.refresh_from_db()
     assert canonical.product_id == product.pk
     assert canonical.source_target_id == source_target.pk
@@ -136,3 +147,74 @@ def test_discovery_preserves_owner_and_blocks_unsafe_cleanup(
     execute_cleanup(other.pk, operator)
     canonical.refresh_from_db()
     assert not ReviewDiscovery.objects.filter(review=canonical).exists()
+
+
+@pytest.mark.django_db
+@override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=True)
+def test_mock_forum_three_pages_resume_and_rematch(product: Product, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "apps.collection.services.honor_full.shutil.disk_usage",
+        lambda _: SimpleNamespace(free=20 * 1024**3, used=40 * 1024**3, total=60 * 1024**3),
+    )
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    power, _ = Product.objects.get_or_create(
+        normalized_name="HONOR_POWER",
+        defaults={"name": "荣耀 Power", "brand": product.brand},
+    )
+    target = SourceTarget.objects.create(
+        source=source,
+        name="模拟共享版块",
+        target_type="PRODUCT_FORUM",
+        target_url="https://club.honor.com/cn/forum-5268-1.html?filter=dateline",
+        config_json={"full_chunk_reply_pages": 1, "min_free_gib": 1},
+    )
+    requests: Counter[str] = Counter()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requests[path] += 1
+        if "forum-" in path:
+            html = """
+            <div id="fd_page_top"><a href="forum-5268-1.html?filter=dateline">1</a></div>
+            <div id="threadlisttableid" summary="forum_5268">
+            <div id="normalthread_120"><a class="list-tit" href="thread-120-1-1.html">反馈</a></div></div>
+            """
+        else:
+            page = int(path.split("-")[2])
+            reply_model = "荣耀Power2" if page != 3 else "荣耀测试新型号"
+            op = (
+                '<div id="post_90"><div class="authi"><em class="fmty">荣耀Power</em></div>'
+                '<div id="postmessage_90">信号差</div></div>'
+                if page == 1
+                else ""
+            )
+            html = f"""
+            <h1 id="thread_subject">反馈</h1>{op}
+            <a href="thread-120-3-1.html">3</a>
+            <div id="post_{90 + page}"><div class="authi"><em class="fmty">{reply_model}</em></div>
+            <div id="postmessage_{90 + page}">导航定位漂移</div></div>
+            """
+        return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+    def fresh_collector(_: str) -> HonorClubCollector:
+        return HonorClubCollector(HonorClubClient(transport=httpx.MockTransport(serve), sleeper=lambda _: None))
+
+    monkeypatch.setattr("apps.collection.services.collection_runner.get_collector", fresh_collector)
+    task = create_collection_task(source_target=target, task_type="FULL")
+    for _ in range(4):
+        result = run_collection(task.pk)
+        if not result.continuation_required:
+            break
+    assert result.completion_verified
+    assert task.discovered_threads.get().reply_pages_scanned == 3
+    assert sum(requests.values()) == 4
+    assert ReviewRecord.objects.get(external_id="thread:120").product_id == power.pk
+    assert ReviewRecord.objects.get(external_id="honor_post:91").product_id == product.pk
+    assert ReviewRecord.objects.filter(source_target=target).count() == 3
+    pending = PendingHonorReview.objects.get(source_target=target)
+    assert pending.identity_status == "UNREGISTERED"
+    assert pending.external_id == "honor_post:93"
+    new_model = Product.objects.create(name="荣耀测试新型号", normalized_name="HONOR_TEST_NEW", brand=product.brand)
+    call_command("rematch_honor_reviews", stdout=StringIO())
+    assert not PendingHonorReview.objects.filter(pk=pending.pk).exists()
+    assert ReviewRecord.objects.get(external_id="honor_post:93").product_id == new_model.pk

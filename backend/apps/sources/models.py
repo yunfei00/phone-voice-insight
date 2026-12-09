@@ -30,6 +30,12 @@ class DataSource(TimeStampedModel):
 class TargetType(models.TextChoices):
     PRODUCT = "PRODUCT", "商品"
     COMMUNITY = "COMMUNITY", "社区入口"
+    TOPIC = "TOPIC", "官方话题"
+    PRODUCT_FORUM = "PRODUCT_FORUM", "产品版块"
+    FEEDBACK_FORUM = "FEEDBACK_FORUM", "问题反馈版块"
+
+
+FORUM_TARGET_TYPES = (TargetType.PRODUCT_FORUM, TargetType.FEEDBACK_FORUM)
 
 
 class TargetValidationStatus(models.TextChoices):
@@ -40,7 +46,9 @@ class TargetValidationStatus(models.TextChoices):
 
 class SourceTarget(TimeStampedModel):
     source = models.ForeignKey(DataSource, on_delete=models.PROTECT, related_name="targets", verbose_name="来源")
-    product = models.ForeignKey(Product, on_delete=models.PROTECT, related_name="source_targets", verbose_name="产品")
+    product = models.ForeignKey(
+        Product, on_delete=models.PROTECT, related_name="source_targets", verbose_name="产品", null=True, blank=True
+    )
     name = models.CharField("名称", max_length=150)
     target_type = models.CharField("入口类型", max_length=20, choices=TargetType.choices)
     target_url = models.URLField("目标网址", max_length=1000, blank=True)
@@ -61,7 +69,14 @@ class SourceTarget(TimeStampedModel):
 
     class Meta:
         ordering = ("source", "name")
-        constraints = [models.UniqueConstraint(fields=("source", "name"), name="uniq_source_target_name")]
+        constraints = [
+            models.UniqueConstraint(fields=("source", "name"), name="uniq_source_target_name"),
+            models.CheckConstraint(
+                condition=models.Q(target_type__in=FORUM_TARGET_TYPES, product__isnull=True)
+                | (~models.Q(target_type__in=FORUM_TARGET_TYPES) & models.Q(product__isnull=False)),
+                name="source_target_product_scope",
+            ),
+        ]
         verbose_name = "采集入口"
         verbose_name_plural = verbose_name
 
@@ -127,7 +142,7 @@ class SourceTargetCleanupAudit(models.Model):
         verbose_name="采集入口",
     )
     source_target_id_snapshot = models.PositiveBigIntegerField("入口 ID 快照")
-    product_id_snapshot = models.PositiveBigIntegerField("手机 ID 快照")
+    product_id_snapshot = models.PositiveBigIntegerField("手机 ID 快照", null=True)
     product_name = models.CharField("手机名称", max_length=150)
     source_name = models.CharField("来源名称", max_length=100)
     target_url = models.URLField("入口网址", max_length=1000, blank=True)

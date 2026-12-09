@@ -21,6 +21,7 @@ from apps.collection.services.orchestration import (
     claim_existing_task,
     create_collection_task,
     release_target,
+    shared_collection_allowed,
 )
 from apps.sources.models import SourceTarget, TargetValidationStatus
 from apps.sources.services.target_validation import target_url_hash
@@ -56,7 +57,9 @@ def _recoverable_full(target: SourceTarget) -> CollectionTask | None:
 
 @transaction.atomic
 def _admit(source_target_id: int) -> tuple[CollectionTask, bool, bool]:
-    target = SourceTarget.objects.select_for_update().select_related("source", "product").get(pk=source_target_id)
+    target = SourceTarget.objects.select_for_update().select_related("source").get(pk=source_target_id)
+    if not shared_collection_allowed(target):
+        raise SmartCollectionRejected("AUTHORIZATION_REQUIRED", "共享版块尚未取得自动化采集授权")
     if not target.is_active or not target.source.is_active or not target.target_url:
         raise SmartCollectionRejected("TARGET_NOT_CONFIGURED", "采集入口未配置或未启用")
     if target.validation_status != TargetValidationStatus.VALID or target.validated_url_hash != target_url_hash(

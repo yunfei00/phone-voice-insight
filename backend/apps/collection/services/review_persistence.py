@@ -12,7 +12,7 @@ from django.db import IntegrityError, transaction
 from django.utils import timezone
 
 from apps.products.models import Product, ProductVariant
-from apps.reviews.models import ReviewDiscovery, ReviewRecord, ReviewStatus
+from apps.reviews.models import PendingHonorReview, ReviewDiscovery, ReviewRecord, ReviewStatus
 from apps.sources.models import SourceProductVariant, SourceTarget
 
 _WHITESPACE_PATTERN = re.compile(r"\s+")
@@ -20,12 +20,14 @@ _WHITESPACE_PATTERN = re.compile(r"\s+")
 
 @dataclass(frozen=True)
 class PersistenceResult:
-    review: ReviewRecord
+    review: ReviewRecord | None
     inserted: bool
     updated: bool = False
 
 
 def resolve_product_variant(source_target: SourceTarget, review: NormalizedReview) -> ProductVariant | None:
+    if source_target.product is None:
+        return None
     if review.variant_external_id:
         mapping = (
             SourceProductVariant.objects.select_related("product_variant")
@@ -69,6 +71,7 @@ def persist_review(source_target: SourceTarget, review: NormalizedReview) -> Per
     ip_location = str(review.raw_data.get("ip_location") or review.raw_data.get("public_region") or "")
     profile_region = str(review.raw_data.get("profile_region") or "")
     raw_data = dict(review.raw_data)
+    product_id = source_target.product_id
     if source_target.source.code == "HONOR_CLUB":
         aliases = {
             product.pk: [product.name, *(alias.alias for alias in product.aliases.all())]
@@ -82,11 +85,14 @@ def persist_review(source_target: SourceTarget, review: NormalizedReview) -> Per
             topic_product_id=source_target.product_id,
         )
         raw_data["product_identity"] = asdict(identity)
+        raw_data["product_identity"]["candidate_ids"] = list(identity.candidate_ids)
+        if product_id is None:
+            product_id = identity.feedback_product_id
     source_region = ip_location or profile_region
     region_evidence = "public_ip_region" if ip_location else "public_profile_region" if profile_region else ""
     defaults = {
         "source_target": source_target,
-        "product": source_target.product,
+        "product_id": product_id,
         "product_variant": product_variant,
         "parent_external_id": review.parent_external_id or "",
         "title": review.title,
@@ -109,15 +115,37 @@ def persist_review(source_target: SourceTarget, review: NormalizedReview) -> Per
     try:
         with transaction.atomic():
             if review.external_id:
+                identity_types = (
+                    ("REPLY", "OFFICIAL_REPLY")
+                    if source_target.source.code == "HONOR_CLUB" and review.record_type in {"REPLY", "OFFICIAL_REPLY"}
+                    else (review.record_type,)
+                )
                 instance = (
                     ReviewRecord.objects.select_for_update()
                     .filter(
                         source=source_target.source,
                         external_id=review.external_id,
-                        record_type=review.record_type,
+                        record_type__in=identity_types,
                     )
+                    .order_by("id")
                     .first()
                 )
+                if instance is None and product_id is None:
+                    pending_values = {
+                        **asdict(review),
+                        "published_at": review.published_at.isoformat() if review.published_at else None,
+                        "raw_data": raw_data,
+                    }
+                    PendingHonorReview.objects.update_or_create(
+                        source_id=source_target.source_id,
+                        external_id=review.external_id,
+                        defaults={
+                            "source_target": source_target,
+                            "identity_status": raw_data["product_identity"]["status"],
+                            "payload": pending_values,
+                        },
+                    )
+                    return PersistenceResult(review=None, inserted=False)
                 if instance is None:
                     instance = ReviewRecord.objects.create(
                         source=source_target.source,
@@ -152,8 +180,15 @@ def persist_review(source_target: SourceTarget, review: NormalizedReview) -> Per
                             setattr(instance, name, value)
                         instance.save(update_fields=(*mutable.keys(), "updated_at"))
                     if not same_owner:
-                        ReviewDiscovery.objects.get_or_create(review=instance, source_target=source_target)
+                        ReviewDiscovery.objects.update_or_create(
+                            review=instance,
+                            source_target=source_target,
+                            defaults={"listing_evidence": _listing_evidence(raw_data)},
+                        )
+                PendingHonorReview.objects.filter(source=instance.source, external_id=review.external_id).delete()
             else:
+                if product_id is None:
+                    raise ValueError("共享入口反馈缺少稳定标识")
                 existing = ReviewRecord.objects.filter(
                     source=source_target.source,
                     product=source_target.product,
@@ -183,3 +218,11 @@ def persist_review(source_target: SourceTarget, review: NormalizedReview) -> Per
         if instance.source_target_id != source_target.id:
             ReviewDiscovery.objects.get_or_create(review=instance, source_target=source_target)
     return PersistenceResult(review=instance, inserted=created, updated=updated)
+
+
+def _listing_evidence(raw_data: dict[str, object]) -> dict[str, object]:
+    return {
+        key: raw_data[key]
+        for key in ("forum_id", "forum_category", "forum_category_id", "topic_tags", "topic_name")
+        if key in raw_data
+    }

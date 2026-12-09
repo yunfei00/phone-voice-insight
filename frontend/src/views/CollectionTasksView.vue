@@ -28,6 +28,9 @@ const auth = useAuthStore()
 const targets = ref<CollectionTargetState[]>([])
 const products = ref<Product[]>([])
 const sources = ref<DataSource[]>([])
+const sharedEntries = computed(() =>
+  sources.value.flatMap((source) => source.targets || []).filter((entry) => entry.product === null),
+)
 const createDialogVisible = ref(false)
 const createSubmitting = ref(false)
 const createForm = reactive({
@@ -90,7 +93,7 @@ const productTargets = computed(() => {
   return [...targets.value]
     .sort((a, b) => Number(Boolean(b.active_task)) - Number(Boolean(a.active_task)))
     .filter((target) => {
-      if (seen.has(target.product_id)) return false
+      if (target.product_id == null || seen.has(target.product_id)) return false
       seen.add(target.product_id)
       return true
     })
@@ -436,6 +439,19 @@ onUnmounted(stopPolling)
       class="notice"
     />
     <el-alert v-if="error" :title="error" type="error" :closable="false" class="notice" />
+
+    <el-card v-if="sharedEntries.length" class="notice">
+      <template #header>共享采集入口 · 按记录自动识别产品</template>
+      <el-table :data="sharedEntries" size="small">
+        <el-table-column prop="name" label="入口" min-width="160" />
+        <el-table-column label="状态" min-width="180">
+          <template #default="{ row }">
+            {{ row.is_active ? row.validation_status : '禁用 · 授权待确认' }}
+          </template>
+        </el-table-column>
+        <el-table-column prop="validation_error_message" label="最近验证说明" min-width="160" />
+      </el-table>
+    </el-card>
 
     <div v-loading="loading" class="target-grid">
       <el-card

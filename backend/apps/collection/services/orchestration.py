@@ -5,7 +5,9 @@ from __future__ import annotations
 from datetime import timedelta
 from uuid import UUID
 
+from django.conf import settings
 from django.db import transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from apps.collection.models import (
@@ -99,15 +101,12 @@ def create_collection_task(
     # Every admission path locks in the same source -> product -> target order.
     # This serializes competing submissions without deadlocking source dispatch.
     DataSource.objects.select_for_update().get(pk=source_target.source_id)
-    Product.objects.select_for_update().get(pk=source_target.product_id)
-    recover_stale_stopping_tasks(source_target.product_id)
+    if source_target.product_id is not None:
+        Product.objects.select_for_update().get(pk=source_target.product_id)
+        recover_stale_stopping_tasks(source_target.product_id)
     state, _ = CollectionTargetState.objects.get_or_create(source_target=source_target)
     state = CollectionTargetState.objects.select_for_update().get(pk=state.pk)
-    active = (
-        CollectionTask.objects.filter(source_target__product_id=source_target.product_id, status__in=ACTIVE_STATUSES)
-        .order_by("created_at", "id")
-        .first()
-    )
+    active = _active_scope(source_target).order_by("created_at", "id").first()
     if active is not None:
         raise CollectionAlreadyActive(active.id)
     task = CollectionTask.objects.create(
@@ -128,23 +127,30 @@ def create_collection_task(
 @transaction.atomic
 def claim_existing_task(task: CollectionTask) -> CollectionTargetState:
     DataSource.objects.select_for_update().get(pk=task.source_target.source_id)
-    Product.objects.select_for_update().get(pk=task.source_target.product_id)
+    if task.source_target.product_id is not None:
+        Product.objects.select_for_update().get(pk=task.source_target.product_id)
     state, _ = CollectionTargetState.objects.get_or_create(source_target=task.source_target)
     state = CollectionTargetState.objects.select_for_update().get(pk=state.pk)
-    active = (
-        CollectionTask.objects.filter(
-            source_target__product_id=task.source_target.product_id, status__in=ACTIVE_STATUSES
-        )
-        .exclude(pk=task.pk)
-        .order_by("created_at", "id")
-        .first()
-    )
+    active = _active_scope(task.source_target).exclude(pk=task.pk).order_by("created_at", "id").first()
     if active is not None:
         raise CollectionAlreadyActive(active.id)
     state.active_task = task
     state.status = CollectionTargetStatus.WAITING
     state.save(update_fields=("active_task", "status", "updated_at"))
     return state
+
+
+def _active_scope(target: SourceTarget) -> QuerySet[CollectionTask]:
+    tasks = CollectionTask.objects.filter(status__in=ACTIVE_STATUSES)
+    if target.product_id is None:
+        return tasks.filter(source_target_id=target.pk)
+    return tasks.filter(source_target__product_id=target.product_id)
+
+
+def shared_collection_allowed(target: SourceTarget) -> bool:
+    return target.product_id is not None or (
+        settings.HONOR_SHARED_COLLECTION_AUTHORIZED and target.is_active and target.source.is_active
+    )
 
 
 @transaction.atomic
