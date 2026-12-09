@@ -51,6 +51,44 @@ def test_pause_queue_resume_and_gate_backfill(source_target: SourceTarget, api_c
     assert response.status_code == 403
 
 
+@pytest.mark.django_db
+@override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=True)
+def test_backfill_only_queues_failed_selected_threads(product: Product, api_client: APIClient) -> None:
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    target = SourceTarget.objects.create(
+        source=source,
+        product=product,
+        name="补采历史入口",
+        target_type="TOPIC",
+        target_url="https://club.honor.com/cn/threadtopic-595-1.html",
+    )
+    history = create_collection_task(source_target=target, task_type="FULL")
+    history.status = "FAILED"
+    history.save(update_fields=("status",))
+    for tid, status in [("120", "FAILED"), ("121", "SUCCESS")]:
+        CollectionDiscoveredThread.objects.create(
+            task=history,
+            thread_id=tid,
+            topic_page=1,
+            status=status,
+            thread_url=f"https://club.honor.com/cn/thread-{tid}-1-1.html",
+        )
+    from unittest.mock import patch
+
+    from apps.collection.models import CollectionTask
+
+    with patch("apps.collection.views.enqueue_collection_task") as enqueue:
+        response = api_client.post(
+            "/api/v1/collection-tasks/historical-backfill/",
+            {"history_task_id": history.pk, "scope": "failed"},
+        )
+        assert response.status_code == 201
+        task = CollectionTask.objects.get(pk=response.data["id"])
+        enqueue.assert_called_once_with(task.pk)
+    assert task.last_checkpoint == {"phase": "collection", "historical_backfill": True}
+    assert list(task.discovered_threads.values_list("thread_id", flat=True)) == ["120"]
+
+
 @pytest.mark.parametrize(
     ("device", "text", "official", "selected", "status"),
     [
