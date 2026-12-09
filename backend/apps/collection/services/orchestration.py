@@ -53,7 +53,7 @@ class StaleCollectionExecution(RuntimeError):
     """A superseded worker tried to persist progress for an old execution generation."""
 
 
-def recover_stale_stopping_tasks(product_id: int) -> int:
+def recover_stale_stopping_tasks(product_id: int | None) -> int:
     """Recover abandoned STOPPING tasks after the source lease and grace period expire.
 
     Call under the product row lock, before task admission. Never reclaim a live lease.
@@ -61,10 +61,13 @@ def recover_stale_stopping_tasks(product_id: int) -> int:
     now = timezone.now()
     recovered = 0
     stale = CollectionTask.objects.select_for_update().filter(
-        source_target__product_id=product_id,
         status=CollectionStatus.STOPPING,
         updated_at__lt=now - LEASE_TTL,
     )
+    if product_id is None:
+        stale = stale.filter(source_target__product__isnull=True)
+    else:
+        stale = stale.filter(source_target__product_id=product_id)
     for task in stale:
         lease = CollectionSourceLease.objects.filter(source_id=task.source_target.source_id).first()
         if lease and lease.owner_task_id == task.id and lease.expires_at and lease.expires_at > now:
@@ -219,14 +222,15 @@ def release_target(task: CollectionTask, *, success: bool, verified: bool = Fals
     if state.active_task_id == task.id:
         state.active_task = None
     now = timezone.now()
-    if task.task_type == CollectionTaskType.FULL:
+    backfill = bool(task.last_checkpoint.get("historical_backfill"))
+    if task.task_type == CollectionTaskType.FULL and not backfill:
         state.last_full_task = task
         if verified:
             state.full_verified = True
             state.full_verified_at = now
             state.last_discovered_thread_count = int(task.verification_report.get("discovered_threads", 0))
             state.last_verified_thread_count = int(task.verification_report.get("thread_details_success", 0))
-    else:
+    elif not backfill:
         state.last_incremental_task = task
     if success:
         state.last_success_at = now
@@ -236,7 +240,7 @@ def release_target(task: CollectionTask, *, success: bool, verified: bool = Fals
         state.last_failure_at = now
         state.status = CollectionTargetStatus.DEGRADED
         state.last_error = error
-        if task.task_type == CollectionTaskType.FULL:
+        if task.task_type == CollectionTaskType.FULL and not backfill:
             state.full_verified = False
             state.full_verified_at = None
     state.save()

@@ -16,6 +16,7 @@ from django.core.management import call_command
 from django.test import override_settings
 from rest_framework.test import APIClient
 
+from apps.collection.models import CollectionDiscoveredThread, CollectionSourceLease
 from apps.collection.services.collection_runner import run_collection
 from apps.collection.services.orchestration import create_collection_task, shared_collection_allowed
 from apps.collection.services.review_persistence import persist_review
@@ -25,6 +26,29 @@ from apps.sources.models import DataSource, SourceTarget
 from apps.sources.services.cleanup import CleanupBlocked, cleanup_preview, execute_cleanup
 
 ALIASES = {1: ["荣耀 Power"], 2: ["荣耀 Power 2"]}
+
+
+@pytest.mark.django_db
+def test_pause_queue_resume_and_gate_backfill(source_target: SourceTarget, api_client: APIClient) -> None:
+    task = create_collection_task(source_target=source_target, task_type="FULL")
+    prefix = f"/api/v1/collection-tasks/{task.pk}"
+    assert api_client.post(f"{prefix}/pause/").status_code == 202
+    task.refresh_from_db()
+    assert task.status == "PAUSED"
+    from unittest.mock import patch
+
+    with patch("apps.collection.views.enqueue_collection_task") as enqueue:
+        assert api_client.post(f"{prefix}/resume/").status_code == 202
+        enqueue.assert_called_once_with(task.pk, force=True)
+    CollectionDiscoveredThread.objects.create(
+        task=task,
+        thread_id="120",
+        topic_page=1,
+        status="FAILED",
+        thread_url="https://club.honor.com/cn/thread-120-1-1.html",
+    )
+    response = api_client.post("/api/v1/collection-tasks/historical-backfill/", {"history_task_id": task.pk})
+    assert response.status_code == 403
 
 
 @pytest.mark.parametrize(
@@ -214,6 +238,26 @@ def test_mock_forum_three_pages_resume_and_rematch(product: Product, monkeypatch
 
     monkeypatch.setattr("apps.collection.services.collection_runner.get_collector", fresh_collector)
     task = create_collection_task(source_target=target, task_type="FULL")
+    first = run_collection(task.pk)
+    assert first.continuation_required
+    task.refresh_from_db()
+    assert task.discovered_threads.get().next_reply_page == 2
+    monkeypatch.setattr(
+        "apps.collection.services.honor_full.shutil.disk_usage",
+        lambda _: SimpleNamespace(free=0, used=60 * 1024**3, total=60 * 1024**3),
+    )
+    run_collection(task.pk)
+    task.refresh_from_db()
+    assert task.status == "PAUSED"
+    assert task.waiting_reason.startswith("DISK_GUARD")
+    assert task.discovered_threads.get().next_reply_page == 2
+    assert not CollectionSourceLease.objects.filter(owner_task=task).exists()
+    monkeypatch.setattr(
+        "apps.collection.services.honor_full.shutil.disk_usage",
+        lambda _: SimpleNamespace(free=20 * 1024**3, used=40 * 1024**3, total=60 * 1024**3),
+    )
+    task.transition_to("PENDING")
+    task.save(update_fields=("status",))
     for _ in range(4):
         result = run_collection(task.pk)
         if not result.continuation_required:

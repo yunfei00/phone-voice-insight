@@ -5,6 +5,8 @@ import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 
 import {
   getCollectionTargets,
+  controlCollectionTask,
+  createHistoricalBackfill,
   getProducts,
   getSources,
   createSourceTarget,
@@ -85,6 +87,34 @@ const historyCount = ref(0)
 const historyPage = ref(1)
 const historyLoading = ref(false)
 const selectedTask = ref<CollectionTask | null>(null)
+const backfill = ref(false)
+const backfillScope = ref<'failed' | 'discrepancy' | 'selected'>('failed')
+const backfillIds = ref('')
+async function controlTask(id: number, action: 'pause' | 'resume') {
+  try {
+    await controlCollectionTask(id, action)
+    ElMessage.success(action === 'pause' ? '暂停请求已提交' : '任务已重新排队')
+    await loadTargets()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '任务控制失败')
+  }
+}
+async function submitBackfill() {
+  if (!selectedTask.value) return
+  try {
+    await createHistoricalBackfill({
+      history_task_id: selectedTask.value.id,
+      scope: backfillScope.value,
+      thread_ids: backfillIds.value.split(/[,，\s]+/).filter(Boolean),
+      limit: 20,
+    })
+    backfill.value = false
+    ElMessage.success('历史补采已排队')
+    await loadTargets()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '历史补采失败')
+  }
+}
 const scheduleForm = reactive({ enabled: true, interval_hours: 6 })
 let pollTimer: ReturnType<typeof setInterval> | undefined
 
@@ -489,6 +519,29 @@ onUnmounted(stopPolling)
               {{ discoveryProgress(activeTask(target)!) }}
             </p>
             <p>{{ taskProgress(target) }}</p>
+            <p v-if="activeTask(target)?.waiting_reason">
+              {{ activeTask(target)?.waiting_reason }}
+            </p>
+            <el-button
+              v-if="
+                auth.canWrite &&
+                activeTask(target)?.task_type === 'FULL' &&
+                ['PENDING', 'RUNNING'].includes(activeTask(target)?.status || '')
+              "
+              size="small"
+              @click="controlTask(target.active_task!, 'pause')"
+              >暂停</el-button
+            >
+            <el-button
+              v-if="
+                auth.canWrite &&
+                activeTask(target)?.status === 'PAUSED' &&
+                !activeTask(target)?.waiting_reason?.startsWith('等待 Worker')
+              "
+              size="small"
+              @click="controlTask(target.active_task!, 'resume')"
+              >继续</el-button
+            >
             <p>
               状态：{{ activeTask(target)?.status || target.active_task_status }} · 最近心跳：{{
                 formatTime(activeTask(target)?.updated_at || null)
@@ -722,6 +775,21 @@ onUnmounted(stopPolling)
       @close="selectedTask = null"
     >
       <el-descriptions v-if="selectedTask" :column="1" border>
+        <el-descriptions-item
+          v-if="auth.canWrite && selectedTask.verification_report?.discovered_threads"
+          label="历史补采"
+        >
+          <el-button @click="backfill = !backfill">配置历史补采</el-button>
+          <div v-if="backfill">
+            <el-select v-model="backfillScope" aria-label="补采范围">
+              <el-option value="failed" label="失败详情" />
+              <el-option value="discrepancy" label="回复数量差异" />
+              <el-option value="selected" label="指定帖子" />
+            </el-select>
+            <el-input v-model="backfillIds" placeholder="可按帖子 ID 缩小范围" />
+            <el-button type="primary" @click="submitBackfill">提交补采（需要授权）</el-button>
+          </div>
+        </el-descriptions-item>
         <el-descriptions-item label="任务">#{{ selectedTask.id }}</el-descriptions-item>
         <el-descriptions-item label="触发 / 类型 / 状态">
           {{ triggerLabels[selectedTask.trigger_type] }} / {{ selectedTask.task_type }} /

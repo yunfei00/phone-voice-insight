@@ -17,6 +17,7 @@ from collectors.honor_club.parser import (
     is_valid_thread_page,
     is_valid_topic_page,
 )
+from django.db import transaction
 from django.utils.dateparse import parse_date
 
 from apps.collection.models import CollectionDiscoveredThread, CollectionTask, DiscoveryStatus
@@ -79,6 +80,9 @@ def _collect_one_thread(
     item: CollectionDiscoveredThread,
     execution_token: UUID,
 ) -> tuple[int, int, int, bool, bool]:
+    from apps.collection.services.collection_runner import check_collection_stop
+
+    check_collection_stop(item.task_id)
     inserted = duplicates = reply_pages = 0
     start_page = max(item.next_reply_page, 1)
     pages = item.expected_reply_pages
@@ -100,6 +104,7 @@ def _collect_one_thread(
     excluded_aliases = [str(value) for value in target.config.get("excluded_product_aliases", [])]
     product_match = True
     for page_number in range(start_page, end_page + 1):
+        check_collection_stop(item.task_id)
         raw_page = (
             first_page
             if page_number == 1 and first_page is not None
@@ -128,17 +133,24 @@ def _collect_one_thread(
             )
             if not product_match:
                 return 0, 0, page_number, False, True
-        for raw_record in records if page_number == 1 else records[1:]:
-            result = persist_review(source_target, collector.normalize_record(raw_record))
-            if result.inserted:
-                inserted += 1
-            else:
-                duplicates += 1
-        reply_pages += 1
-        item.reply_pages_scanned += 1
-        item.next_reply_page = page_number + 1
-        item.save(update_fields=("reply_pages_scanned", "next_reply_page", "updated_at"))
-        refresh_source_lease(item.task_id, execution_token)
+        with transaction.atomic():
+            locked = CollectionTask.objects.select_for_update().get(pk=item.task_id)
+            if locked.execution_token != execution_token:
+                from apps.collection.services.orchestration import StaleCollectionExecution
+
+                raise StaleCollectionExecution("评论页执行代次已失效")
+            check_collection_stop(item.task_id)
+            for raw_record in records if page_number == 1 else records[1:]:
+                result = persist_review(source_target, collector.normalize_record(raw_record))
+                if result.inserted:
+                    inserted += 1
+                elif result.review is not None:
+                    duplicates += 1
+            reply_pages += 1
+            item.reply_pages_scanned += 1
+            item.next_reply_page = page_number + 1
+            item.save(update_fields=("reply_pages_scanned", "next_reply_page", "updated_at"))
+            refresh_source_lease(item.task_id, execution_token)
     return inserted, duplicates, reply_pages, product_match, item.next_reply_page > pages
 
 
@@ -182,6 +194,8 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
         and not failed_items
         and pending == 0
     )
+    if checkpoint.get("historical_backfill"):
+        verified = discovered > 0 and discovered == success and pending == 0
     warnings: list[str] = []
     if blocked:
         warnings.append(f"{len(blocked)} 个帖子因访问权限限制跳过；不影响本次可访问范围的采集成功状态。")  # noqa: RUF001
@@ -226,7 +240,12 @@ def run_honor_full_chunk(
     collector: BaseCollector,
     target: CollectorTarget,
 ) -> FullChunkResult:
-    from apps.collection.services.collection_runner import check_collection_stop
+    from apps.collection.services.collection_runner import (
+        CollectionPauseRequested,
+        CollectionStopRequested,
+        check_collection_stop,
+    )
+    from apps.collection.services.orchestration import StaleCollectionExecution
 
     check_collection_stop(task.id)
     if task.execution_token is None:
@@ -242,7 +261,7 @@ def run_honor_full_chunk(
         disk = shutil.disk_usage("/")
         minimum_gib = _config_int(config, "min_free_gib", 5, 100)
         if disk.free < minimum_gib * 1024**3 or disk.used * 10 >= disk.total * 9:
-            raise CollectorError("磁盘空间低于采集阈值; 检查点已保留", code="DISK_GUARD")
+            raise CollectionPauseRequested("DISK_GUARD: 磁盘空间低于采集阈值; 检查点已保留")
         range_start = parse_date(str(config["start_date"])) if config.get("start_date") else None
         range_end = parse_date(str(config["end_date"])) if config.get("end_date") else None
         if range_start and range_end and range_start > range_end:
@@ -371,8 +390,14 @@ def run_honor_full_chunk(
             )
             if page_count_reliable and page_number >= expected_pages:
                 checkpoint.update({"phase": "collection", "current_thread_id": ""})
+                CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                    last_checkpoint=checkpoint
+                )
                 phase = "collection"
                 break
+            CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                last_checkpoint=checkpoint
+            )
             if not page_count_reliable and page_number >= fallback_limit:
                 raise CollectorError(
                     f"话题页数无法可靠解析; 扫描达到安全上限 {fallback_limit}",
@@ -435,6 +460,8 @@ def run_honor_full_chunk(
                 else:
                     item.status = DiscoveryStatus.SKIPPED
                 item.last_error = ""
+            except (CollectionPauseRequested, CollectionStopRequested, StaleCollectionExecution):
+                raise
             except Exception as exc:
                 if (
                     shared
@@ -485,6 +512,8 @@ def run_honor_full_chunk(
                 retry_count += 1
             checkpoint["retry_count"] = retry_count
         checkpoint["current_thread_id"] = ""
+        if not candidates and phase == "collection":
+            checkpoint["phase"] = "verification"
         if task.discovered_threads.filter(status=DiscoveryStatus.PENDING).exists():
             return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
         if task.discovered_threads.filter(status=DiscoveryStatus.FAILED, attempts__lt=max_attempts).exists():
