@@ -41,9 +41,9 @@ class SourceTargetSerializer(serializers.ModelSerializer):
     def validate(self, attrs: dict[str, object]) -> dict[str, object]:
         kind = attrs.get("target_type", getattr(self.instance, "target_type", None))
         product = attrs.get("product", getattr(self.instance, "product", None))
+        url = str(attrs.get("target_url", getattr(self.instance, "target_url", "")))
         if kind in FORUM_TARGET_TYPES:
             source = attrs.get("source", getattr(self.instance, "source", None))
-            url = str(attrs.get("target_url", getattr(self.instance, "target_url", "")))
             expected = "5268" if kind == TargetType.PRODUCT_FORUM else "4508"
             if product is not None or getattr(source, "code", None) != "HONOR_CLUB":
                 raise serializers.ValidationError("共享版块必须属于荣耀俱乐部且不绑定产品")
@@ -58,6 +58,8 @@ class SourceTargetSerializer(serializers.ModelSerializer):
                 attrs["is_active"] = False
         elif product is None:
             raise serializers.ValidationError("该类型入口必须关联产品")
+        elif validate_honor_url(url)[0] and FORUM_PATH_PATTERN.fullmatch(urlparse(url).path):
+            raise serializers.ValidationError("版块网址仅能用于不绑定产品的共享入口")
         if (
             self.instance
             and kind != self.instance.target_type

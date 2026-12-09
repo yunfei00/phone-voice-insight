@@ -436,6 +436,14 @@ def run_honor_full_chunk(
                     item.status = DiscoveryStatus.SKIPPED
                 item.last_error = ""
             except Exception as exc:
+                if (
+                    shared
+                    and isinstance(exc, CollectorError)
+                    and exc.code in {"HTTP_403", "HTTP_429", "CHALLENGE_PAGE", "LOGIN_WALL", "BLOCKED_PERMISSION_PAGE"}
+                ):
+                    task.last_checkpoint = checkpoint
+                    task.save(update_fields=("last_checkpoint", "updated_at"))
+                    raise
                 item.attempts += 1
                 error_code = str(getattr(exc, "code", "COLLECTION_ERROR")).upper()
                 # Explicit permission errors are skipped; generic information/block pages

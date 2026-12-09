@@ -17,7 +17,7 @@ from django.test import override_settings
 from rest_framework.test import APIClient
 
 from apps.collection.services.collection_runner import run_collection
-from apps.collection.services.orchestration import create_collection_task
+from apps.collection.services.orchestration import create_collection_task, shared_collection_allowed
 from apps.collection.services.review_persistence import persist_review
 from apps.products.models import Product
 from apps.reviews.models import PendingHonorReview, ReviewDiscovery, ReviewRecord
@@ -113,6 +113,19 @@ def test_reply_page_count_ignores_unrelated_and_untrusted_links() -> None:
 )
 def test_forum_url_allowlist(path: str, allowed: bool) -> None:
     assert validate_honor_url(f"https://club.honor.com/cn/{path}")[0] is allowed
+
+
+@pytest.mark.django_db
+@override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=False)
+def test_authorization_applies_even_to_forum_url_on_legacy_target(product: Product) -> None:
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    target = SourceTarget(
+        source=source,
+        product=product,
+        target_type="COMMUNITY",
+        target_url="https://club.honor.com/cn/forum-5268-1.html",
+    )
+    assert not shared_collection_allowed(target)
 
 
 @pytest.mark.django_db

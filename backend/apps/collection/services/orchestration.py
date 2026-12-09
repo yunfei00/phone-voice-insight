@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from urllib.parse import urlparse
 from uuid import UUID
 
+from collectors.honor_club.client import FORUM_PATH_PATTERN
 from django.conf import settings
 from django.db import transaction
 from django.db.models import QuerySet
@@ -148,6 +150,13 @@ def _active_scope(target: SourceTarget) -> QuerySet[CollectionTask]:
 
 
 def shared_collection_allowed(target: SourceTarget) -> bool:
+    if target.source.code == "HONOR_CLUB" and FORUM_PATH_PATTERN.fullmatch(urlparse(target.target_url).path):
+        return (
+            target.product_id is None
+            and settings.HONOR_SHARED_COLLECTION_AUTHORIZED
+            and target.is_active
+            and target.source.is_active
+        )
     return target.product_id is not None or (
         settings.HONOR_SHARED_COLLECTION_AUTHORIZED and target.is_active and target.source.is_active
     )
