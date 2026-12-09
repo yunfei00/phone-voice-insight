@@ -3,7 +3,7 @@ from __future__ import annotations
 import pytest
 from collectors.base import NormalizedReview
 from collectors.honor_club.client import validate_honor_url
-from collectors.honor_club.parser import parse_forum_page, parse_thread_page
+from collectors.honor_club.parser import extract_thread_page_count, parse_forum_page, parse_thread_page
 from collectors.honor_club.product_identity import identify_product
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
@@ -77,6 +77,18 @@ def test_desktop_device_fields_are_floor_specific() -> None:
         "来自\uff1a荣耀Power",
         "来自\uff1a荣耀Power2",
     ]
+
+
+def test_reply_page_count_ignores_unrelated_and_untrusted_links() -> None:
+    html = """
+        <a href="thread-120-2-1.html?extra=page%3D1">下一页</a>
+        <a href="/cn/thread-120-12-1.html">末页</a>
+        <a href="/cn/thread-120-42-2.html">非标准页</a>
+        <a href="/cn/thread-121-900-1.html">推荐帖子</a>
+        <a href="https://example.com/cn/thread-120-999-1.html">不可信链接</a>
+        <a href="/cn/other.html?next=thread-120-888-1.html">非分页链接</a>
+    """
+    assert extract_thread_page_count(html, thread_id="120") == 12
 
 
 @pytest.mark.parametrize(

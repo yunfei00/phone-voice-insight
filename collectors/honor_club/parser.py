@@ -216,9 +216,15 @@ def extract_thread_page_count(html: str, *, thread_id: str) -> int:
 
     soup = BeautifulSoup(html, "html.parser")
     pages = {1}
-    pattern = re.compile(rf"thread-{re.escape(thread_id)}-(\d+)-\d+\.html")
+    pattern = re.compile(rf"/cn/thread-{re.escape(thread_id)}-([1-9]\d*)-1\.html")
     for anchor in soup.find_all("a", href=True):
-        if match := pattern.search(str(anchor.get("href", ""))):
+        try:
+            url = urlparse(urljoin("https://club.honor.com/cn/", str(anchor.get("href", ""))))
+        except ValueError:
+            continue
+        if url.scheme != "https" or url.netloc != "club.honor.com":
+            continue
+        if match := pattern.fullmatch(url.path):
             pages.add(int(match.group(1)))
     return max(pages)
 
