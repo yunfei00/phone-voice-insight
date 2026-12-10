@@ -429,6 +429,11 @@ watch(sidebarCollapsed, (collapsed) => {
   padding: 0;
 }
 
+@media (max-height: 520px) {
+  .assistant-shell .content {
+    overflow-y: auto;
+  }
+}
 @media (max-width: 768px) {
   .sidebar {
     position: fixed;
