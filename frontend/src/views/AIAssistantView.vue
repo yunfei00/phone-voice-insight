@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ChatDotRound, Clock } from '@element-plus/icons-vue'
+import { ChatDotRound } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
@@ -32,9 +32,10 @@ const products = ref<Product[]>([])
 const sources = ref<DataSource[]>([])
 const productId = ref<number>()
 const sourceId = ref<number>()
-const dateRange = ref<[string, string]>()
 const draft = ref('')
 const loading = ref(false)
+const preferencesLoaded = ref(false)
+const loadError = ref('')
 const messagesLoading = ref(false)
 const generating = ref(false)
 const currentStage = ref('')
@@ -58,6 +59,7 @@ function queryString(name: string): string | undefined {
 
 async function loadBase() {
   loading.value = true
+  loadError.value = ''
   try {
     const [conversationData, productData, sourceData] = await Promise.all([
       getAssistantConversations(),
@@ -83,13 +85,12 @@ async function loadBase() {
       chosenSource && sources.value.some((p) => p.id === Number(chosenSource))
         ? Number(chosenSource)
         : undefined
-    const start = queryString('start_date') ?? saved.start_date
-    const end = queryString('end_date') ?? saved.end_date
-    if (typeof start === 'string' && typeof end === 'string' && start && end)
-      dateRange.value = [start, end]
     if (queryString('question')) draft.value = queryString('question') || ''
     if (conversationData.length) await selectConversation(conversationData[0].id)
     else await newConversation()
+    preferencesLoaded.value = true
+  } catch (error) {
+    loadError.value = error instanceof Error ? error.message : '会话加载失败，请重试'
   } finally {
     loading.value = false
   }
@@ -198,8 +199,6 @@ async function send() {
         content,
         product_id: productId.value,
         source_id: sourceId.value,
-        start_date: dateRange.value?.[0],
-        end_date: dateRange.value?.[1],
       },
       (event) => {
         if (event.type === 'status') currentStage.value = event.label || ''
@@ -264,12 +263,11 @@ function useQuestion(question: string) {
   draft.value = question
 }
 
-watch([productId, sourceId, dateRange], () => {
+watch([productId, sourceId], () => {
+  if (!preferencesLoaded.value) return
   void savePagePreference('ai-assistant', {
     product_id: productId.value ?? null,
     source_id: sourceId.value ?? null,
-    start_date: dateRange.value?.[0] ?? '',
-    end_date: dateRange.value?.[1] ?? '',
   }).catch(() => undefined)
 })
 onMounted(loadBase)
@@ -302,20 +300,13 @@ onMounted(loadBase)
         <el-select v-model="sourceId" clearable placeholder="全部来源"
           ><el-option v-for="item in sources" :key="item.id" :label="item.name" :value="item.id"
         /></el-select>
-        <el-date-picker
-          v-model="dateRange"
-          type="daterange"
-          value-format="YYYY-MM-DD"
-          range-separator="至"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-        />
-        <span class="scope-note"
-          ><el-icon><Clock /></el-icon>未选择时间时默认最近 30 天</span
-        >
+        <span class="scope-note">时间范围可直接在问题中说明，例如最近 7 天或全部历史。</span>
       </section>
       <section ref="chatScroll" class="chat-scroll" v-loading="messagesLoading">
-        <div v-if="!messages.length && !messagesLoading" class="empty-chat">
+        <el-alert v-if="loadError" :title="loadError" type="error" :closable="false">
+          <el-button text @click="loadBase">重新加载</el-button>
+        </el-alert>
+        <div v-else-if="!messages.length && !messagesLoading" class="empty-chat">
           <div class="assistant-orb">
             <el-icon><ChatDotRound /></el-icon>
           </div>
@@ -377,8 +368,9 @@ onMounted(loadBase)
 .assistant-page {
   display: grid;
   grid-template-columns: 270px minmax(0, 1fr);
-  height: calc(100dvh - 120px);
-  min-height: 360px;
+  height: 100%;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   border: 1px solid #29435c;
   border-radius: 14px;
@@ -389,6 +381,7 @@ onMounted(loadBase)
   display: flex;
   min-height: 0;
   min-width: 0;
+  overflow: hidden;
   flex-direction: column;
 }
 .assistant-workspace > :not(.chat-scroll) {
@@ -422,6 +415,7 @@ onMounted(loadBase)
 .assistant-filters {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   padding: 10px 22px;
   border-bottom: 1px solid #29435c;
@@ -466,6 +460,7 @@ onMounted(loadBase)
 .chat-scroll {
   min-height: 0;
   flex: 1 1 0;
+  box-sizing: border-box;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -578,12 +573,13 @@ onMounted(loadBase)
 @media (max-width: 900px) {
   .assistant-page {
     grid-template-columns: 1fr;
-    height: calc(100dvh - 90px);
-    min-height: 360px;
+    grid-template-rows: minmax(0, 100px) minmax(0, 1fr);
+    height: 100%;
+    min-height: 0;
     overflow: hidden;
   }
   .assistant-page :deep(.conversation-sidebar) {
-    max-height: 140px;
+    max-height: 100px;
     flex-shrink: 0;
     border-right: 0;
     border-bottom: 1px solid #29435c;
@@ -591,17 +587,35 @@ onMounted(loadBase)
   .assistant-workspace {
     min-height: 0;
   }
-  .assistant-header,
-  .assistant-filters {
-    align-items: stretch;
-    flex-direction: column;
+  .assistant-header {
+    padding: 12px;
   }
-  .assistant-filters .el-select,
-  .assistant-filters :deep(.el-date-editor) {
+  .assistant-filters {
+    padding: 8px 12px;
+  }
+  .assistant-filters .el-select {
+    flex: 1 1 120px;
+    width: auto;
+    min-width: 0;
+  }
+  .scope-note {
     width: 100%;
   }
   .chat-scroll {
     padding: 18px 12px;
+  }
+}
+@media (max-height: 520px) {
+  .assistant-header p,
+  .scope-note,
+  .quick-row {
+    display: none;
+  }
+  .assistant-header {
+    padding: 8px 12px;
+  }
+  .assistant-page :deep(.composer) {
+    padding: 8px;
   }
 }
 @media (max-width: 560px) {
