@@ -617,13 +617,16 @@ onMounted(loadBase)
   .assistant-page :deep(.composer) {
     padding: 8px;
   }
+  .assistant-page {
+    min-height: 300px;
+  }
 }
 @media (max-width: 560px) {
   .quick-grid {
     grid-template-columns: 1fr;
   }
   .assistant-header {
-    padding: 14px;
+    padding: 10px;
   }
 }
 </style>
