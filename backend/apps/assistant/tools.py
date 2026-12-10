@@ -7,7 +7,8 @@ from datetime import date
 from typing import Any, Literal
 
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db.models import Count, Q
+from django.db.models import Count, Max, Min, Q
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from langchain_core.tools import StructuredTool
@@ -35,9 +36,12 @@ class ToolInput(BaseModel):
     source_id: int | None = Field(default=None, ge=1)
     start_date: date | None = None
     end_date: date | None = None
+    all_time: bool = False
 
     @model_validator(mode="after")
     def validate_dates(self) -> ToolInput:
+        if self.all_time:
+            self.start_date = self.end_date = None
         if self.start_date and self.end_date and self.start_date > self.end_date:
             raise ValueError("开始日期不能晚于结束日期")
         return self
@@ -123,7 +127,21 @@ TOOL_DESCRIPTIONS = {
 
 
 def _params(value: ToolInput) -> dict[str, Any]:
-    return {key: item for key, item in value.model_dump().items() if item not in (None, "")}
+    params = {key: item for key, item in value.model_dump().items() if item not in (None, "")}
+    if params.pop("all_time", False):
+        queryset = ReviewRecord.objects.all()
+        if value.product_id:
+            queryset = queryset.filter(product_id=value.product_id)
+        if value.source_id:
+            queryset = queryset.filter(source_id=value.source_id)
+        bounds = queryset.aggregate(
+            earliest=Min(Coalesce("published_at", "collected_at")),
+            latest=Max(Coalesce("published_at", "collected_at")),
+        )
+        today = timezone.localdate()
+        params["start_date"] = timezone.localdate(bounds["earliest"]) if bounds["earliest"] else today
+        params["end_date"] = max(today, timezone.localdate(bounds["latest"])) if bounds["latest"] else today
+    return params
 
 
 def _json_safe(value: Any) -> Any:
