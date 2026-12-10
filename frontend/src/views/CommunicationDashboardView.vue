@@ -296,14 +296,9 @@ onMounted(async () => {
             请选择有效日期，开始日期不能晚于截止日期
           </span>
         </div>
-        <el-button
-          type="primary"
-          :loading="loading"
-          :disabled="invalidCustomRange"
-          @click="load"
+        <el-button type="primary" :loading="loading" :disabled="invalidCustomRange" @click="load"
+          >刷新数据</el-button
         >
-          刷新数据
-        </el-button>
       </div>
     </header>
     <el-alert v-if="error" type="error" :title="error" show-icon :closable="false" />
