@@ -107,6 +107,7 @@ class SourceTargetSerializer(serializers.ModelSerializer):
         ):
             raise serializers.ValidationError("请先停止采集任务再修改配置或禁用入口")
         old_url = instance.target_url
+        old_config = instance.config_json
         new_url = str(validated_data.get("target_url", old_url))
         if (
             new_url != old_url
@@ -134,11 +135,14 @@ class SourceTargetSerializer(serializers.ModelSerializer):
                     "updated_at",
                 )
             )
+        if new_url != old_url or (
+            target.target_type in FORUM_TARGET_TYPES and old_config != target.config_json
+        ):
             state, _ = CollectionTargetState.objects.get_or_create(source_target=target)
             state.full_verified = False
             state.full_verified_at = None
             state.status = CollectionTargetStatus.NOT_INITIALIZED
-            state.last_error = "采集入口网址已变更; 需要重新验证并建立全量基线"
+            state.last_error = "采集入口配置已变更; 需要重新建立全量基线"
             state.save(update_fields=("full_verified", "full_verified_at", "status", "last_error", "updated_at"))
         return target
 
