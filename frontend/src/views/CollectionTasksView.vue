@@ -133,7 +133,9 @@ async function startSharedEntry(
 ): Promise<void> {
   try {
     await ElMessageBox.confirm(
-      mode === 'full' ? '确认开始配置范围内的全量采集？' : '确认启动采集任务？',
+      mode === 'full' || (mode === 'smart' && !state.full_verified)
+        ? '确认开始配置范围内的全量采集？'
+        : '确认启动采集任务？',
       '启动共享采集',
       { type: 'warning' },
     )
@@ -634,8 +636,9 @@ onUnmounted(stopPolling)
           <p>{{ baselineText(state) }} · {{ currentStatus(state) }}</p>
           <p v-if="state.active_task">{{ taskProgress(state) }}</p>
           <p v-if="state.last_error">{{ state.last_error }}</p>
+          <p v-if="activeTask(state)?.waiting_reason">{{ activeTask(state)?.waiting_reason }}</p>
         </template>
-        <div v-if="auth.canWrite" class="shared-actions">
+        <div v-if="auth.isAdmin" class="shared-actions">
           <el-button
             :disabled="Boolean(state?.active_task) || sharedBusy !== null"
             @click="openSharedEdit(entry)"
@@ -682,13 +685,13 @@ onUnmounted(stopPolling)
               定时设置
             </el-button>
             <el-button
-              v-if="state.active_task && state.active_task_status === 'RUNNING' && activeTask(state)?.task_type === 'FULL'"
+              v-if="state.active_task && ['PENDING', 'RUNNING'].includes(state.active_task_status || '')"
               @click="controlTask(state.active_task, 'pause')"
             >
               暂停
             </el-button>
             <el-button
-              v-if="state.active_task && state.active_task_status === 'PAUSED'"
+              v-if="state.active_task && state.active_task_status === 'PAUSED' && !activeTask(state)?.waiting_reason?.startsWith('等待 Worker')"
               @click="controlTask(state.active_task, 'resume')"
             >
               继续
@@ -731,6 +734,7 @@ onUnmounted(stopPolling)
         <el-descriptions :column="1" border>
           <el-descriptions-item label="结果代码">{{ testResult.code || 'PASS' }}</el-descriptions-item>
           <el-descriptions-item label="检测阶段">{{ testResult.report.stage || '—' }}</el-descriptions-item>
+          <el-descriptions-item label="列表分页估计">{{ testResult.report.advertised_pages ?? '未知' }}</el-descriptions-item>
           <el-descriptions-item label="列表 HTTP / 耗时">
             {{ testResult.report.http_status ?? '—' }} / {{ testResult.report.elapsed_ms ?? '—' }} ms
           </el-descriptions-item>
