@@ -84,6 +84,8 @@ export interface SourceTarget {
   target_url: string
   external_id: string
   is_active: boolean
+  collection_authorized?: boolean
+  config_json?: Record<string, unknown>
   validation_status: 'UNVERIFIED' | 'VALID' | 'INVALID'
   validated_at: string | null
   validation_error_code: string
