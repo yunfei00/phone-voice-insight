@@ -51,6 +51,18 @@ const sharedEditVisible = ref(false)
 const sharedForm = reactive({ start: '', end: '', sort: 'dateline', priorities: '' })
 const testResult = ref<Awaited<ReturnType<typeof testSharedSourceTarget>> | null>(null)
 const testVisible = ref(false)
+const testDnsStatus = computed(() => {
+  const diagnostics = testResult.value?.report.network_diagnostics
+  if (!diagnostics || typeof diagnostics !== 'object' || !('dns_status' in diagnostics)) {
+    return '未执行'
+  }
+  const labels: Record<string, string> = {
+    PUBLIC: '解析成功',
+    DNS_ERROR: '解析失败',
+    SSRF_BLOCKED: '解析到受限地址',
+  }
+  return labels[String(diagnostics.dns_status)] || String(diagnostics.dns_status)
+})
 const validationLabels = { UNVERIFIED: '待验证', VALID: '验证通过', INVALID: '验证失败' }
 
 function openSharedEdit(entry: SourceTarget): void {
@@ -600,7 +612,7 @@ onUnmounted(stopPolling)
     <el-card v-if="sharedRows.length" class="notice">
       <template #header>共享采集入口 · 按记录自动识别产品</template>
       <el-alert
-        title="连接测试只访问版块首页及一个样本详情首页，不采集入库、不建立全量基线。测试通过不代表长期采集不受限。"
+        title="测试先检查配置和 DNS；已配置授权时再访问版块首页和一个样本详情首页。不写入反馈、不建立全量基线。"
         type="info"
         :closable="false"
         show-icon
@@ -624,7 +636,8 @@ onUnmounted(stopPolling)
           <span v-if="entry.validated_at"> · 最近测试 {{ formatTime(entry.validated_at) }}</span>
         </p>
         <p v-if="!entry.collection_authorized" class="shared-note">
-          取得平台许可后，由部署管理员配置授权开关；当前不会发起网络测试或采集。
+          可点击测试检查配置和 DNS。未配置授权时不会请求论坛网页。
+          取得平台许可后，请由部署管理员配置 HONOR_SHARED_COLLECTION_AUTHORIZED 并重建相关容器。
         </p>
         <el-alert
           v-if="entry.validation_error_message"
@@ -638,6 +651,7 @@ onUnmounted(stopPolling)
           <p v-if="state.last_error">{{ state.last_error }}</p>
           <p v-if="activeTask(state)?.waiting_reason">{{ activeTask(state)?.waiting_reason }}</p>
         </template>
+        <p v-if="state?.active_task" class="shared-note">当前入口有任务，请在任务结束后测试。</p>
         <div v-if="auth.isAdmin" class="shared-actions">
           <el-button
             :disabled="Boolean(state?.active_task) || sharedBusy !== null"
@@ -657,9 +671,7 @@ onUnmounted(stopPolling)
           </el-button>
           <el-button
             :loading="sharedBusy === entry.id"
-            :disabled="
-              !entry.collection_authorized || Boolean(state?.active_task) || sharedBusy !== null
-            "
+            :disabled="Boolean(state?.active_task) || sharedBusy !== null"
             @click="testSharedEntry(entry)"
           >
             测试连接 / 验证
@@ -774,6 +786,10 @@ onUnmounted(stopPolling)
           <el-descriptions-item label="检测阶段">{{
             testResult.report.stage || '—'
           }}</el-descriptions-item>
+          <el-descriptions-item label="DNS">{{ testDnsStatus }}</el-descriptions-item>
+          <el-descriptions-item v-if="testResult.report.http_checked === false" label="网页访问">
+            未执行：采集授权尚未配置
+          </el-descriptions-item>
           <el-descriptions-item label="列表分页估计">{{
             testResult.report.advertised_pages ?? '未知'
           }}</el-descriptions-item>
@@ -795,6 +811,10 @@ onUnmounted(stopPolling)
             testResult.report.sample_reply_count ?? '—'
           }}</el-descriptions-item>
         </el-descriptions>
+        <p v-if="testResult.code === 'AUTHORIZATION_REQUIRED'">
+          当前仅完成配置与 DNS 检查，尚不能判断论坛是否限制 HTTP 请求。
+          取得平台许可并配置授权后，可再次点击测试。
+        </p>
         <p>测试遇到限制将立即停止；不会自动重试，也不会写入反馈或启动正式任务。</p>
       </template>
     </el-dialog>
