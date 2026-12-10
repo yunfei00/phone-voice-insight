@@ -135,9 +135,7 @@ class SourceTargetSerializer(serializers.ModelSerializer):
                     "updated_at",
                 )
             )
-        if new_url != old_url or (
-            target.target_type in FORUM_TARGET_TYPES and old_config != target.config_json
-        ):
+        if new_url != old_url or (target.target_type in FORUM_TARGET_TYPES and old_config != target.config_json):
             state, _ = CollectionTargetState.objects.get_or_create(source_target=target)
             state.full_verified = False
             state.full_verified_at = None
