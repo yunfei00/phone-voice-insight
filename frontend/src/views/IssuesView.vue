@@ -65,14 +65,16 @@ function categoryLabel(code: string): string {
   return findTaxonomyName(code, domains.value) || code
 }
 
-async function load(): Promise<void> {
-  void savePagePreference('issues', {
-    ...filters.value,
-    search: search.value,
-    category: category.value,
-    severity: severity.value,
-    ordering: ordering.value,
-  })
+async function load(persistPreference = true): Promise<void> {
+  if (persistPreference) {
+    void savePagePreference('issues', {
+      ...filters.value,
+      search: search.value,
+      category: category.value,
+      severity: severity.value,
+      ordering: ordering.value,
+    })
+  }
   loading.value = true
   error.value = ''
   try {
@@ -140,7 +142,7 @@ onMounted(async () => {
   } catch {
     // Existing issue filters work independently of the entry list.
   }
-  await load()
+  await load(route.query.from !== 'comparison')
 })
 </script>
 
@@ -182,19 +184,19 @@ onMounted(async () => {
             :value="entry.id"
           />
         </el-select>
-        <el-select v-model="category" clearable placeholder="一级分类" @change="load"
+        <el-select v-model="category" clearable placeholder="一级分类" @change="() => load()"
           ><el-option
             v-for="item in domains"
             :key="item.tag_id"
             :label="item.name"
             :value="item.tag_id" /></el-select
-        ><el-select v-model="severity" clearable placeholder="严重程度" @change="load"
+        ><el-select v-model="severity" clearable placeholder="严重程度" @change="() => load()"
           ><el-option
             v-for="item in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']"
             :key="item"
             :label="severityLabel(item)"
             :value="item" /></el-select
-        ><el-select v-model="ordering" @change="load"
+        ><el-select v-model="ordering" @change="() => load()"
           ><el-option label="反馈最多" value="-feedback_count" /><el-option
             label="最近出现"
             value="-last_seen" /><el-option label="近 7 天最多" value="-recent_count" /><el-option
@@ -206,7 +208,7 @@ onMounted(async () => {
           clearable
           placeholder="搜索问题关键词"
           @keyup.enter="load"
-        /><el-button type="primary" @click="load">搜索</el-button>
+        /><el-button type="primary" @click="() => load()">搜索</el-button>
       </div>
     </section>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
