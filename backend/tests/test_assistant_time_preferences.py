@@ -23,9 +23,7 @@ def test_legacy_assistant_preferences_are_removed(api_client: APIClient) -> None
     assert response.json() == {"product_id": 1, "source_id": None}
     row.refresh_from_db()
     assert row.settings == response.json()
-    response = api_client.put(
-        path, {"product_id": 2, "start_date": "all", "end_date": None}, format="json"
-    )
+    response = api_client.put(path, {"product_id": 2, "start_date": "all", "end_date": None}, format="json")
     assert response.status_code == 200
     row.refresh_from_db()
     assert row.settings == {"product_id": 2}
