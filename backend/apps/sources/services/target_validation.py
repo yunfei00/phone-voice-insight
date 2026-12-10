@@ -128,7 +128,7 @@ def _persist(target: SourceTarget, result: TargetValidationResult) -> TargetVali
     return result
 
 
-def validate_source_target(target: SourceTarget) -> TargetValidationResult:
+def validate_source_target(target: SourceTarget, *, sample_detail: bool = False) -> TargetValidationResult:
     report: dict[str, object] = {"url": target.target_url, "source": target.source.code}
     if target.product is None and not settings.HONOR_SHARED_COLLECTION_AUTHORIZED:
         return _persist(
@@ -146,18 +146,49 @@ def validate_source_target(target: SourceTarget) -> TargetValidationResult:
         match = _TOPIC_ID.search(parsed.path)
         if target.product is None:
             from collectors.honor_club.client import FORUM_PATH_PATTERN
-            from collectors.honor_club.parser import parse_forum_page
+            from collectors.honor_club.parser import (
+                extract_forum_page_count,
+                is_valid_thread_page,
+                parse_forum_page,
+                parse_thread_page,
+            )
 
             forum = FORUM_PATH_PATTERN.fullmatch(parsed.path)
             if not forum:
                 raise CollectorError("共享入口必须是已支持的版块", code="INVALID_FORUM_URL")
             report["resolved_addresses"] = _public_addresses(parsed.hostname or "")
             url = target.target_url if parsed.query else target.target_url + "?filter=dateline"
-            response = HonorClubClient(timeout_seconds=12).get_html(url, request_interval_seconds=3)
+            client = HonorClubClient(timeout_seconds=12)
+            report["stage"] = "列表"
+            response = client.get_html(url, request_interval_seconds=3)
+            report.update({"http_status": response.status_code, "elapsed_ms": response.elapsed_ms})
             records = parse_forum_page(response.text, forum_id=int(forum.group(1)))
             if not records:
                 raise CollectorError("未解析到版块帖子", code="NO_THREADS")
-            report.update({"forum_id": int(forum.group(1)), "parsed_thread_count": len(records)})
+            report.update(
+                {
+                    "forum_id": int(forum.group(1)),
+                    "parsed_thread_count": len(records),
+                    "advertised_pages": extract_forum_page_count(
+                        response.text, forum_id=int(forum.group(1)), query=urlparse(url).query
+                    ),
+                }
+            )
+            if sample_detail:
+                sample = next((record for record in records if not record.payload.get("is_pinned")), records[0])
+                thread_id = str(sample.payload["thread_id"])
+                thread_url = str(sample.payload["thread_url"])
+                report.update({"stage": "详情", "sample_thread_id": thread_id})
+                detail = client.get_html(thread_url, request_interval_seconds=3)
+                report.update({"detail_http_status": detail.status_code, "detail_elapsed_ms": detail.elapsed_ms})
+                if not is_valid_thread_page(detail.text):
+                    raise CollectorError("样本帖子详情无法识别", code="INVALID_THREAD_PAGE")
+                floors = parse_thread_page(
+                    detail.text, thread_id=thread_id, thread_url=thread_url, listing_data=dict(sample.payload)
+                )
+                report["sample_reply_count"] = max(len(floors) - 1, 0)
+                report["sample_detail_checked"] = True
+            report["stage"] = "完成"
             return _persist(target, TargetValidationResult(True, "", "共享入口验证通过", report))
         if not match:
             raise CollectorError("采集入口必须是荣耀俱乐部话题列表页", code="INVALID_TOPIC_URL")

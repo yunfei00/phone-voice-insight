@@ -1,4 +1,8 @@
+from datetime import timedelta
+
+from django.conf import settings
 from django.db import transaction
+from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import action
 from rest_framework.request import Request
@@ -7,8 +11,8 @@ from rest_framework.serializers import BaseSerializer
 from rest_framework.viewsets import ModelViewSet, ReadOnlyModelViewSet
 
 from apps.accounts.permissions import IsAdministrator
-from apps.collection.models import CollectionTargetState
-from apps.sources.models import DataSource, SourceTarget
+from apps.collection.models import CollectionSourceLease, CollectionTargetState
+from apps.sources.models import FORUM_TARGET_TYPES, DataSource, SourceTarget
 from apps.sources.serializers import DataSourceSerializer, SourceTargetSerializer
 from apps.sources.services.cleanup import CleanupBlocked, cleanup_preview, execute_cleanup
 from apps.sources.services.target_validation import diagnose_dns, validate_source_target
@@ -49,7 +53,28 @@ class SourceTargetViewSet(ModelViewSet):
     def validate_target(self, request: Request, pk: str | None = None) -> Response:
         del request, pk
         target = self.get_object()
-        result = validate_source_target(target)
+        if target.target_type in FORUM_TARGET_TYPES and settings.HONOR_SHARED_COLLECTION_AUTHORIZED:
+            with transaction.atomic():
+                lease, _ = CollectionSourceLease.objects.get_or_create(source=target.source)
+                lease = CollectionSourceLease.objects.select_for_update().get(pk=lease.pk)
+                now = timezone.now()
+                if lease.owner_task_id and lease.expires_at and lease.expires_at > now:
+                    return Response(
+                        {"detail": "荣耀来源正在采集; 请待任务结束后测试", "code": "SOURCE_BUSY"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                if SourceTarget.objects.filter(
+                    source=target.source,
+                    target_type__in=FORUM_TARGET_TYPES,
+                    validated_at__gt=now - timedelta(seconds=30),
+                ).exists():
+                    return Response(
+                        {"detail": "请间隔至少30秒再测试共享入口", "code": "TEST_COOLDOWN"},
+                        status=status.HTTP_409_CONFLICT,
+                    )
+                result = validate_source_target(target, sample_detail=True)
+        else:
+            result = validate_source_target(target)
         response_status = status.HTTP_200_OK if result.valid else status.HTTP_422_UNPROCESSABLE_ENTITY
         return Response(
             {

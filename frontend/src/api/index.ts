@@ -22,6 +22,7 @@ import type {
   PersonalAIConfiguration,
   Product,
   SamplePreview,
+  SourceTarget,
   SourceTargetCleanupPreview,
   ThreadDetail,
   ThreadPage,
@@ -174,11 +175,33 @@ export const createSourceTarget = async (payload: {
 
 export const updateSourceTarget = async (
   id: number,
-  payload: { target_url: string; external_id: string },
+  payload: {
+    target_url?: string
+    external_id?: string
+    is_active?: boolean
+    config_json?: Record<string, unknown>
+  },
 ) => (await apiClient.patch(`/source-targets/${id}/`, payload)).data
 
 export const validateSourceTarget = async (id: number) =>
   (await apiClient.post(`/source-targets/${id}/validate/`)).data
+
+export const testSharedSourceTarget = async (
+  id: number,
+): Promise<{
+  valid: boolean
+  code: string
+  detail: string
+  report: Record<string, unknown>
+  target: SourceTarget
+}> =>
+  (
+    await apiClient.post(
+      `/source-targets/${id}/validate/`,
+      {},
+      { timeout: 90000, validateStatus: (status) => status === 200 || status === 422 },
+    )
+  ).data
 
 export const getSourceTargetCleanupPreview = async (
   id: number,

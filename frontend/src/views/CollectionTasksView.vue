@@ -16,6 +16,11 @@ import {
   runCollectionTask,
   getCollectionTasks,
   saveCollectionSchedule,
+  startSmartCollection,
+  startFullCollection,
+  startIncrementalCollection,
+  testSharedSourceTarget,
+  updateSourceTarget,
 } from '@/api'
 import { useAuthStore } from '@/stores/auth'
 import type {
@@ -24,6 +29,7 @@ import type {
   CollectionTask,
   Product,
   DataSource,
+  SourceTarget,
 } from '@/types/api'
 
 const auth = useAuthStore()
@@ -33,6 +39,127 @@ const sources = ref<DataSource[]>([])
 const sharedEntries = computed(() =>
   sources.value.flatMap((source) => source.targets || []).filter((entry) => entry.product === null),
 )
+const sharedRows = computed(() =>
+  sharedEntries.value.map((entry) => ({
+    entry,
+    state: targets.value.find((target) => target.source_target === entry.id),
+  })),
+)
+const sharedBusy = ref<number | null>(null)
+const sharedEdit = ref<SourceTarget | null>(null)
+const sharedEditVisible = ref(false)
+const sharedForm = reactive({ start: '', end: '', sort: 'dateline', priorities: '' })
+const testResult = ref<Awaited<ReturnType<typeof testSharedSourceTarget>> | null>(null)
+const testVisible = ref(false)
+const validationLabels = { UNVERIFIED: '待验证', VALID: '验证通过', INVALID: '验证失败' }
+
+function openSharedEdit(entry: SourceTarget): void {
+  sharedEdit.value = entry
+  const config = entry.config_json || {}
+  sharedForm.start = String(config.start_date || '')
+  sharedForm.end = String(config.end_date || '')
+  sharedForm.sort = entry.target_url.includes('filter=lastpost') ? 'lastpost' : 'dateline'
+  sharedForm.priorities = Array.isArray(config.category_priority)
+    ? config.category_priority.join(', ')
+    : ''
+  sharedEditVisible.value = true
+}
+
+async function saveSharedEdit(): Promise<void> {
+  const entry = sharedEdit.value
+  if (!entry) return
+  if (sharedForm.start && sharedForm.end && sharedForm.start > sharedForm.end) {
+    ElMessage.warning('开始日期不能晚于截止日期')
+    return
+  }
+  const priorities = sharedForm.priorities.split(/[,，\s]+/).filter(Boolean)
+  if (priorities.length > 20 || priorities.some((value) => !/^\d+$/.test(value))) {
+    ElMessage.warning('分类 ID 必须为数字，最多 20 个')
+    return
+  }
+  sharedBusy.value = entry.id
+  try {
+    const url = new URL(entry.target_url)
+    url.searchParams.set('filter', sharedForm.sort)
+    await updateSourceTarget(entry.id, {
+      target_url: url.toString(),
+      config_json: {
+        ...entry.config_json,
+        start_date: sharedForm.start || null,
+        end_date: sharedForm.end || null,
+        category_priority: priorities,
+      },
+    })
+    sharedEditVisible.value = false
+    ElMessage.success('共享入口配置已保存')
+    await loadTargets()
+  } catch {
+    ElMessage.error('保存失败，请检查日期范围或是否有运行中的任务')
+  } finally {
+    sharedBusy.value = null
+  }
+}
+
+async function toggleSharedEntry(entry: SourceTarget): Promise<void> {
+  sharedBusy.value = entry.id
+  try {
+    await updateSourceTarget(entry.id, { is_active: !entry.is_active })
+    ElMessage.success(entry.is_active ? '已禁用入口' : '已启用入口，请先完成连接测试')
+    await loadTargets()
+  } catch {
+    ElMessage.error('状态修改失败，请检查授权配置和运行中的任务')
+  } finally {
+    sharedBusy.value = null
+  }
+}
+
+async function testSharedEntry(entry: SourceTarget): Promise<void> {
+  sharedBusy.value = entry.id
+  testResult.value = null
+  try {
+    testResult.value = await testSharedSourceTarget(entry.id)
+    testVisible.value = true
+    await loadTargets()
+  } catch {
+    ElMessage.error('测试未完成，请检查后端提示、来源占用或网络连接')
+  } finally {
+    sharedBusy.value = null
+  }
+}
+
+async function startSharedEntry(
+  state: CollectionTargetState,
+  mode: 'smart' | 'full' | 'incremental',
+): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      mode === 'full' || (mode === 'smart' && !state.full_verified)
+        ? '确认开始配置范围内的全量采集？'
+        : '确认启动采集任务？',
+      '启动共享采集',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  sharedBusy.value = state.source_target
+  try {
+    const result =
+      mode === 'full'
+        ? await startFullCollection(state.id)
+        : mode === 'incremental'
+          ? await startIncrementalCollection(state.id)
+          : await startSmartCollection(state.id)
+    ElMessage.success(`采集任务 #${result.task_id} 已提交`)
+    await loadTargets(true)
+    startPolling()
+  } catch {
+    ElMessage.error('启动失败，请检查授权、验证状态及当前任务')
+  } finally {
+    sharedBusy.value = null
+  }
+}
+
 const createDialogVisible = ref(false)
 const createSubmitting = ref(false)
 const createForm = reactive({
@@ -470,18 +597,207 @@ onUnmounted(stopPolling)
     />
     <el-alert v-if="error" :title="error" type="error" :closable="false" class="notice" />
 
-    <el-card v-if="sharedEntries.length" class="notice">
+    <el-card v-if="sharedRows.length" class="notice">
       <template #header>共享采集入口 · 按记录自动识别产品</template>
-      <el-table :data="sharedEntries" size="small">
-        <el-table-column prop="name" label="入口" min-width="160" />
-        <el-table-column label="状态" min-width="180">
-          <template #default="{ row }">
-            {{ row.is_active ? row.validation_status : '禁用 · 授权待确认' }}
+      <el-alert
+        title="连接测试只访问版块首页及一个样本详情首页，不采集入库、不建立全量基线。测试通过不代表长期采集不受限。"
+        type="info"
+        :closable="false"
+        show-icon
+      />
+      <div v-for="{ entry, state } in sharedRows" :key="entry.id" class="shared-entry">
+        <div class="shared-heading">
+          <strong>{{ entry.name }}</strong>
+          <el-tag :type="entry.collection_authorized ? 'success' : 'warning'">
+            {{ entry.collection_authorized ? '授权已配置' : '授权待确认' }}
+          </el-tag>
+          <el-tag :type="entry.is_active ? 'success' : 'info'">
+            {{ entry.is_active ? '已启用' : '禁用' }}
+          </el-tag>
+          <el-tag :type="entry.validation_status === 'VALID' ? 'success' : 'info'">
+            {{ validationLabels[entry.validation_status] }}
+          </el-tag>
+        </div>
+        <p class="shared-note">
+          {{ entry.config_json?.start_date || '不限开始日期' }} 至
+          {{ entry.config_json?.end_date || '不限截止日期' }}
+          <span v-if="entry.validated_at"> · 最近测试 {{ formatTime(entry.validated_at) }}</span>
+        </p>
+        <p v-if="!entry.collection_authorized" class="shared-note">
+          取得平台许可后，由部署管理员配置授权开关；当前不会发起网络测试或采集。
+        </p>
+        <el-alert
+          v-if="entry.validation_error_message"
+          :title="entry.validation_error_message"
+          type="warning"
+          :closable="false"
+        />
+        <template v-if="state">
+          <p>{{ baselineText(state) }} · {{ currentStatus(state) }}</p>
+          <p v-if="state.active_task">{{ taskProgress(state) }}</p>
+          <p v-if="state.last_error">{{ state.last_error }}</p>
+          <p v-if="activeTask(state)?.waiting_reason">{{ activeTask(state)?.waiting_reason }}</p>
+        </template>
+        <div v-if="auth.isAdmin" class="shared-actions">
+          <el-button
+            :disabled="Boolean(state?.active_task) || sharedBusy !== null"
+            @click="openSharedEdit(entry)"
+          >
+            编辑配置
+          </el-button>
+          <el-button
+            :disabled="
+              (!entry.is_active && !entry.collection_authorized) ||
+              Boolean(state?.active_task) ||
+              sharedBusy !== null
+            "
+            @click="toggleSharedEntry(entry)"
+          >
+            {{ entry.is_active ? '禁用' : '启用' }}
+          </el-button>
+          <el-button
+            :loading="sharedBusy === entry.id"
+            :disabled="
+              !entry.collection_authorized || Boolean(state?.active_task) || sharedBusy !== null
+            "
+            @click="testSharedEntry(entry)"
+          >
+            测试连接 / 验证
+          </el-button>
+          <template v-if="state">
+            <el-button
+              type="primary"
+              :disabled="
+                !entry.collection_authorized ||
+                entry.validation_status !== 'VALID' ||
+                Boolean(state.active_task) ||
+                sharedBusy !== null
+              "
+              @click="startSharedEntry(state, 'smart')"
+            >
+              智能采集
+            </el-button>
+            <el-button
+              :disabled="
+                !entry.collection_authorized ||
+                entry.validation_status !== 'VALID' ||
+                Boolean(state.active_task) ||
+                sharedBusy !== null
+              "
+              @click="startSharedEntry(state, 'full')"
+            >
+              全量
+            </el-button>
+            <el-button
+              :disabled="
+                !entry.collection_authorized ||
+                entry.validation_status !== 'VALID' ||
+                !state.full_verified ||
+                Boolean(state.active_task) ||
+                sharedBusy !== null
+              "
+              @click="startSharedEntry(state, 'incremental')"
+            >
+              增量
+            </el-button>
+            <el-button
+              :disabled="!entry.collection_authorized || !state.full_verified"
+              @click="openSchedule(state)"
+            >
+              定时设置
+            </el-button>
+            <el-button
+              v-if="
+                state.active_task && ['PENDING', 'RUNNING'].includes(state.active_task_status || '')
+              "
+              @click="controlTask(state.active_task, 'pause')"
+            >
+              暂停
+            </el-button>
+            <el-button
+              v-if="
+                state.active_task &&
+                state.active_task_status === 'PAUSED' &&
+                !activeTask(state)?.waiting_reason?.startsWith('等待 Worker')
+              "
+              @click="controlTask(state.active_task, 'resume')"
+            >
+              继续
+            </el-button>
+            <el-button v-if="state.active_task" @click="stopActive(state)">停止</el-button>
+            <el-button @click="openHistory(state)">任务历史</el-button>
           </template>
-        </el-table-column>
-        <el-table-column prop="validation_error_message" label="最近验证说明" min-width="160" />
-      </el-table>
+        </div>
+      </div>
     </el-card>
+    <el-dialog v-model="sharedEditVisible" title="共享采集入口配置" width="min(540px, 94vw)">
+      <el-form label-width="100px">
+        <el-form-item label="开始日期">
+          <el-date-picker v-model="sharedForm.start" type="date" value-format="YYYY-MM-DD" />
+        </el-form-item>
+        <el-form-item label="截止日期">
+          <el-date-picker v-model="sharedForm.end" type="date" value-format="YYYY-MM-DD" />
+        </el-form-item>
+        <el-form-item label="列表排序">
+          <el-select v-model="sharedForm.sort">
+            <el-option label="最新发帖" value="dateline" />
+            <el-option label="最新回复" value="lastpost" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="优先分类 ID">
+          <el-input v-model="sharedForm.priorities" placeholder="可选，多个数字 ID 用逗号分隔" />
+        </el-form-item>
+        <el-alert
+          title="日期留空表示不限制对应边界；全量任务可能耗时较长。"
+          type="warning"
+          :closable="false"
+        />
+      </el-form>
+      <template #footer>
+        <el-button @click="sharedEditVisible = false">取消</el-button>
+        <el-button type="primary" :loading="sharedBusy !== null" @click="saveSharedEdit">
+          保存
+        </el-button>
+      </template>
+    </el-dialog>
+    <el-dialog v-model="testVisible" title="共享入口连接测试结果" width="min(580px, 94vw)">
+      <template v-if="testResult">
+        <el-alert
+          :type="testResult.valid ? 'success' : 'error'"
+          :title="testResult.detail"
+          :closable="false"
+        />
+        <el-descriptions :column="1" border>
+          <el-descriptions-item label="结果代码">{{
+            testResult.code || 'PASS'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="检测阶段">{{
+            testResult.report.stage || '—'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="列表分页估计">{{
+            testResult.report.advertised_pages ?? '未知'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="列表 HTTP / 耗时">
+            {{ testResult.report.http_status ?? '—' }} /
+            {{ testResult.report.elapsed_ms ?? '—' }} ms
+          </el-descriptions-item>
+          <el-descriptions-item label="解析帖子数量">{{
+            testResult.report.parsed_thread_count ?? '—'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="样本帖子 ID">{{
+            testResult.report.sample_thread_id ?? '—'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="详情 HTTP / 耗时">
+            {{ testResult.report.detail_http_status ?? '—' }} /
+            {{ testResult.report.detail_elapsed_ms ?? '—' }} ms
+          </el-descriptions-item>
+          <el-descriptions-item label="样本首页回复">{{
+            testResult.report.sample_reply_count ?? '—'
+          }}</el-descriptions-item>
+        </el-descriptions>
+        <p>测试遇到限制将立即停止；不会自动重试，也不会写入反馈或启动正式任务。</p>
+      </template>
+    </el-dialog>
 
     <div v-loading="loading" class="target-grid">
       <el-card
@@ -864,6 +1180,24 @@ onUnmounted(stopPolling)
 </template>
 
 <style scoped>
+.shared-entry {
+  padding: 14px 0;
+  border-bottom: 1px solid var(--el-border-color);
+}
+.shared-heading,
+.shared-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.shared-actions :deep(.el-button) {
+  margin: 0;
+}
+.shared-note {
+  color: var(--el-text-color-secondary);
+}
+
 .thread-detail {
   padding: 6px 0;
   overflow-wrap: anywhere;

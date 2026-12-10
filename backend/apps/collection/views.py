@@ -356,6 +356,11 @@ class CollectionTargetStateViewSet(ReadOnlyModelViewSet):
     def _start(self, request: Request, task_type: str) -> Response:
         del request
         state = self.get_object()
+        if not shared_collection_allowed(state.source_target):
+            return Response(
+                {"code": "AUTHORIZATION_REQUIRED", "detail": "共享入口尚未取得采集授权或未启用"},
+                status=status.HTTP_403_FORBIDDEN,
+            )
         if state.source_target.validation_status != "VALID":
             return Response(
                 {"code": "TARGET_NOT_VALIDATED", "detail": "请先验证采集入口"},
