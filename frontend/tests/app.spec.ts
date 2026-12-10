@@ -3,10 +3,12 @@ import ElementPlus from 'element-plus'
 import { createApp, nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
+import { getSources, testSharedSourceTarget } from '@/api'
 import App from '@/App.vue'
 import router from '@/router'
 import { useAuthStore } from '@/stores/auth'
 import { pinia } from '@/stores/pinia'
+import type { SourceTarget } from '@/types/api'
 
 vi.mock('@/api', () => ({
   getHealth: vi.fn().mockResolvedValue({
@@ -60,6 +62,8 @@ vi.mock('@/api', () => ({
     results: [],
   }),
   getCollectionTasks: vi.fn().mockResolvedValue({ count: 0, results: [] }),
+  getCollectionTargets: vi.fn().mockResolvedValue({ count: 0, results: [] }),
+  testSharedSourceTarget: vi.fn(),
   getAnalysisSummary: vi.fn().mockResolvedValue({
     eligible_corpus: 98,
     analyzed_reviews: 20,
@@ -277,5 +281,70 @@ describe('App', () => {
     expect(container.querySelectorAll('.metadata-strip > span')).toHaveLength(2)
 
     app.unmount()
+  })
+
+  it('未配置授权时共享入口仍可点击测试并展示未执行网页请求的原因', async () => {
+    const entry: SourceTarget = {
+      id: 5268,
+      product: null,
+      product_name: '自动识别',
+      name: '荣耀 Power 产品版块',
+      target_type: 'PRODUCT_FORUM',
+      target_url: 'https://club.honor.com/cn/forum-5268-1.html',
+      external_id: '5268',
+      is_active: false,
+      collection_authorized: false,
+      validation_status: 'UNVERIFIED',
+      validated_at: null,
+      validation_error_code: '',
+      validation_error_message: '',
+      validation_report: {},
+    }
+    const sources = {
+      count: 1,
+      next: null,
+      previous: null,
+      results: [
+        {
+          id: 1,
+          code: 'HONOR_CLUB',
+          name: '荣耀俱乐部',
+          source_type: 'COMMUNITY' as const,
+          is_active: true,
+          targets: [entry],
+        },
+      ],
+    }
+    vi.mocked(getSources).mockResolvedValueOnce(sources).mockResolvedValueOnce(sources)
+    vi.mocked(testSharedSourceTarget).mockResolvedValueOnce({
+      valid: false,
+      code: 'AUTHORIZATION_REQUIRED',
+      detail: '采集授权未配置',
+      report: {
+        stage: '配置与 DNS 检查',
+        http_checked: false,
+        network_diagnostics: { dns_status: 'PUBLIC' },
+      },
+      target: entry,
+    })
+    const { app, container } = await mountApp('/collection-tasks', 'ADMIN')
+    try {
+      const buttons = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('.shared-actions button'),
+      )
+      const testButton = buttons.find((button) => button.textContent?.includes('测试连接'))
+      const enableButton = buttons.find((button) => button.textContent?.trim() === '启用')
+      expect(testButton?.disabled).toBe(false)
+      expect(enableButton?.disabled).toBe(true)
+      testButton?.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await nextTick()
+      expect(testSharedSourceTarget).toHaveBeenCalledWith(entry.id)
+      expect(document.body.textContent).toContain('AUTHORIZATION_REQUIRED')
+      expect(document.body.textContent).toContain('未执行：采集授权尚未配置')
+      expect(document.body.textContent).toContain('解析成功')
+    } finally {
+      app.unmount()
+    }
   })
 })

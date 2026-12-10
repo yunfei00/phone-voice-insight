@@ -131,8 +131,24 @@ def _persist(target: SourceTarget, result: TargetValidationResult) -> TargetVali
 def validate_source_target(target: SourceTarget, *, sample_detail: bool = False) -> TargetValidationResult:
     report: dict[str, object] = {"url": target.target_url, "source": target.source.code}
     if target.product is None and not settings.HONOR_SHARED_COLLECTION_AUTHORIZED:
+        report.update(
+            {
+                "stage": "配置与 DNS 检查",
+                "collection_authorized": False,
+                "http_checked": False,
+                "url_valid": validate_honor_url(target.target_url)[0],
+            }
+        )
+        if target.source.code == "HONOR_CLUB" and report["url_valid"]:
+            report["network_diagnostics"] = diagnose_dns("club.honor.com")
         return _persist(
-            target, TargetValidationResult(False, "AUTHORIZATION_REQUIRED", "共享版块尚未取得采集授权", report)
+            target,
+            TargetValidationResult(
+                False,
+                "AUTHORIZATION_REQUIRED",
+                "已检查本地配置; 采集授权未配置; 未执行网页请求",
+                report,
+            ),
         )
     if target.source.code == "HONOR_CLUB":
         report["network_diagnostics"] = diagnose_dns("club.honor.com")
