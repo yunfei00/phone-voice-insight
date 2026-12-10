@@ -34,7 +34,7 @@ def test_legacy_assistant_preferences_are_removed(api_client: APIClient) -> None
 
 
 def test_legacy_all_does_not_break_chat_request() -> None:
-    payload = {"request_id": str(uuid4()), "content": "有哪些用户反馈？"}
+    payload = {"request_id": str(uuid4()), "content": "有哪些用户反馈?"}
     serializer = AssistantChatRequestSerializer(data={**payload, "start_date": "all", "end_date": "all"})
     assert serializer.is_valid(), serializer.errors
     assert "start_date" not in serializer.validated_data
