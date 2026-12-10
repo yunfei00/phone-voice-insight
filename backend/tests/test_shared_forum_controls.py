@@ -31,10 +31,16 @@ def test_shared_entry_gate_and_configuration(api_client: APIClient, shared_forum
     url = f"/api/v1/source-targets/{shared_forum.pk}/"
     assert api_client.get(url).data["collection_authorized"] is False
     assert api_client.patch(url, {"is_active": True}, format="json").status_code == 400
-    with patch("apps.sources.services.target_validation.HonorClubClient") as client:
+    with (
+        patch("apps.sources.services.target_validation.diagnose_dns", return_value={"dns_status": "PUBLIC"}),
+        patch("apps.sources.services.target_validation.HonorClubClient") as client,
+    ):
         response = api_client.post(url + "validate/")
     assert response.status_code == 422
     assert response.data["code"] == "AUTHORIZATION_REQUIRED"
+    assert response.data["report"]["http_checked"] is False
+    assert response.data["report"]["url_valid"] is True
+    assert response.data["report"]["network_diagnostics"]["dns_status"] == "PUBLIC"
     client.assert_not_called()
     shared_forum.refresh_from_db()
     assert shared_forum.is_active is False
