@@ -60,7 +60,7 @@ class SourceTargetViewSet(ModelViewSet):
                 now = timezone.now()
                 if lease.owner_task_id and lease.expires_at and lease.expires_at > now:
                     return Response(
-                        {"detail": "荣耀来源正在采集，请待任务结束后测试", "code": "SOURCE_BUSY"},
+                        {"detail": "荣耀来源正在采集; 请待任务结束后测试", "code": "SOURCE_BUSY"},
                         status=status.HTTP_409_CONFLICT,
                     )
                 if SourceTarget.objects.filter(
