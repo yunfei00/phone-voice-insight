@@ -20,6 +20,22 @@ function rollingDates(days: number): [string, string] {
 }
 const datePreset = ref<DatePreset>('30')
 const dateRange = ref<[string, string]>(rollingDates(30))
+const customStart = ref(dateRange.value[0])
+const customEnd = ref(dateRange.value[1])
+
+function isCalendarDate(value: string): boolean {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false
+  const date = new Date(`${value}T00:00:00Z`)
+  return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === value
+}
+
+const invalidCustomRange = computed(
+  () =>
+    datePreset.value === 'custom' &&
+    (!isCalendarDate(customStart.value) ||
+      !isCalendarDate(customEnd.value) ||
+      customStart.value > customEnd.value),
+)
 function saveDateFilter() {
   try {
     localStorage.setItem(
@@ -32,34 +48,18 @@ function saveDateFilter() {
 }
 function changeDatePreset(value: DatePreset) {
   datePreset.value = value
-  if (value !== 'custom') {
-    if (value !== 'all') dateRange.value = rollingDates(Number(value))
-    saveDateFilter()
-    void load()
-  }
+  if (value !== 'custom' && value !== 'all') dateRange.value = rollingDates(Number(value))
+  customStart.value = dateRange.value[0]
+  customEnd.value = dateRange.value[1]
+  saveDateFilter()
+  void load()
 }
-const pendingStartDate = ref<string | null>(null)
-function onCalendarChange(value: [Date, Date | null]) {
-  const start = value?.[0]
-  if (!start) return
-  const year = start.getFullYear()
-  const month = String(start.getMonth() + 1).padStart(2, '0')
-  const day = String(start.getDate()).padStart(2, '0')
-  pendingStartDate.value = `${year}-${month}-${day}`
-}
-function onDatePickerVisibleChange(visible: boolean) {
-  if (visible || !pendingStartDate.value) return
-  const start = pendingStartDate.value
-  pendingStartDate.value = null
-  if (start === dateRange.value[0]) return
-  const end = dateRange.value[1] >= start ? dateRange.value[1] : start
-  changeDateRange([start, end])
-}
-function changeDateRange(value: [string, string] | null) {
-  pendingStartDate.value = null
-  if (!value?.[0] || !value?.[1]) return
-  dateRange.value = value
-  datePreset.value = 'custom'
+
+function applyCustomDates() {
+  if (invalidCustomRange.value) return
+  const next: [string, string] = [customStart.value, customEnd.value]
+  if (next[0] === dateRange.value[0] && next[1] === dateRange.value[1]) return
+  dateRange.value = next
   saveDateFilter()
   void load()
 }
@@ -198,14 +198,18 @@ onMounted(async () => {
     } | null
     if (stored && ['all', '7', '30', '90', 'custom'].includes(stored.preset || '')) {
       datePreset.value = stored.preset!
-      if (
-        stored.preset === 'custom' &&
-        stored.range?.length === 2 &&
-        stored.range.every((d) => /^\\d{4}-\\d{2}-\\d{2}$/.test(d))
-      )
-        dateRange.value = [stored.range[0], stored.range[1]]
-      else if (stored.preset !== 'custom' && stored.preset !== 'all')
+      if (stored.preset === 'custom') {
+        const range = stored.range
+        if (range?.length === 2 && range.every(isCalendarDate) && range[0] <= range[1]) {
+          dateRange.value = [range[0], range[1]]
+        } else {
+          datePreset.value = '30'
+        }
+      } else if (stored.preset !== 'all') {
         dateRange.value = rollingDates(Number(stored.preset))
+      }
+      customStart.value = dateRange.value[0]
+      customEnd.value = dateRange.value[1]
     }
   } catch {
     /* ignore invalid preference */
@@ -268,20 +272,38 @@ onMounted(async () => {
           <el-option label="近90天" value="90" />
           <el-option label="自定义" value="custom" />
         </el-select>
-        <el-date-picker
-          :model-value="dateRange"
-          :disabled="datePreset === 'all'"
-          type="daterange"
-          value-format="YYYY-MM-DD"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-          range-separator="至"
-          style="width: 260px"
-          @change="changeDateRange"
-          @calendar-change="onCalendarChange"
-          @visible-change="onDatePickerVisibleChange"
-        />
-        <el-button type="primary" :loading="loading" @click="load">刷新数据</el-button>
+        <div v-if="datePreset === 'custom'" class="communication-custom-range">
+          <el-date-picker
+            v-model="customStart"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="开始日期"
+            aria-label="开始日期"
+            :clearable="false"
+            @change="applyCustomDates"
+          />
+          <span>至</span>
+          <el-date-picker
+            v-model="customEnd"
+            type="date"
+            value-format="YYYY-MM-DD"
+            placeholder="截止日期（默认今天）"
+            aria-label="截止日期"
+            :clearable="false"
+            @change="applyCustomDates"
+          />
+          <span v-if="invalidCustomRange" class="communication-date-error" role="alert">
+            请选择有效日期，开始日期不能晚于截止日期
+          </span>
+        </div>
+        <el-button
+          type="primary"
+          :loading="loading"
+          :disabled="invalidCustomRange"
+          @click="load"
+        >
+          刷新数据
+        </el-button>
       </div>
     </header>
     <el-alert v-if="error" type="error" :title="error" show-icon :closable="false" />
@@ -374,6 +396,19 @@ onMounted(async () => {
   align-items: center;
   gap: 12px;
   flex-wrap: wrap;
+}
+.communication-custom-range {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.communication-custom-range :deep(.el-date-editor) {
+  width: 150px;
+}
+.communication-hero .communication-date-error {
+  color: var(--el-color-danger);
+  font-size: 12px;
 }
 .communication-link {
   border: 0;
