@@ -1,3 +1,4 @@
+from datetime import date
 from urllib.parse import urlparse
 
 from collectors.honor_club.client import FORUM_PATH_PATTERN, validate_honor_url
@@ -10,6 +11,7 @@ from apps.sources.models import FORUM_TARGET_TYPES, DataSource, SourceTarget, Ta
 
 class SourceTargetSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True, default="自动识别")
+    collection_authorized = serializers.SerializerMethodField()
 
     class Meta:
         model = SourceTarget
@@ -24,6 +26,7 @@ class SourceTargetSerializer(serializers.ModelSerializer):
             "external_id",
             "config_json",
             "is_active",
+            "collection_authorized",
             "validation_status",
             "validated_at",
             "validation_error_code",
@@ -37,6 +40,9 @@ class SourceTargetSerializer(serializers.ModelSerializer):
             "validation_error_message",
             "validation_report",
         )
+
+    def get_collection_authorized(self, instance: SourceTarget) -> bool:
+        return instance.target_type not in FORUM_TARGET_TYPES or settings.HONOR_SHARED_COLLECTION_AUTHORIZED
 
     def validate(self, attrs: dict[str, object]) -> dict[str, object]:
         kind = attrs.get("target_type", getattr(self.instance, "target_type", None))
@@ -52,6 +58,21 @@ class SourceTargetSerializer(serializers.ModelSerializer):
             match = FORUM_PATH_PATTERN.fullmatch(urlparse(url).path)
             if match is None or match.groups() != (expected, "1"):
                 raise serializers.ValidationError("共享版块必须使用与类型匹配的首页")
+            config = attrs.get("config_json", getattr(self.instance, "config_json", {}))
+            if not isinstance(config, dict):
+                raise serializers.ValidationError({"config_json": "入口配置必须是对象"})
+            dates: dict[str, date] = {}
+            for key in ("start_date", "end_date"):
+                value = config.get(key)
+                if value:
+                    try:
+                        if not isinstance(value, str) or date.fromisoformat(value).isoformat() != value:
+                            raise ValueError
+                        dates[key] = date.fromisoformat(value)
+                    except ValueError as exc:
+                        raise serializers.ValidationError({key: "请选择有效日期"}) from exc
+            if dates.get("start_date", date.min) > dates.get("end_date", date.max):
+                raise serializers.ValidationError("开始日期不能晚于结束日期")
             if not settings.HONOR_SHARED_COLLECTION_AUTHORIZED:
                 if attrs.get("is_active"):
                     raise serializers.ValidationError("共享版块尚未取得自动化采集授权")
@@ -69,6 +90,22 @@ class SourceTargetSerializer(serializers.ModelSerializer):
         return attrs
 
     def update(self, instance: SourceTarget, validated_data: dict[str, object]) -> SourceTarget:
+        if (
+            instance.target_type in FORUM_TARGET_TYPES
+            and (
+                validated_data.get("is_active") is False
+                or validated_data.get("config_json", instance.config_json) != instance.config_json
+            )
+            and instance.collection_tasks.filter(
+                status__in=(
+                    CollectionStatus.PENDING,
+                    CollectionStatus.RUNNING,
+                    CollectionStatus.PAUSED,
+                    CollectionStatus.STOPPING,
+                )
+            ).exists()
+        ):
+            raise serializers.ValidationError("请先停止采集任务再修改配置或禁用入口")
         old_url = instance.target_url
         new_url = str(validated_data.get("target_url", old_url))
         if (
