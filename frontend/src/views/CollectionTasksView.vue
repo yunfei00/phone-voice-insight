@@ -646,14 +646,20 @@ onUnmounted(stopPolling)
             编辑配置
           </el-button>
           <el-button
-            :disabled="(!entry.is_active && !entry.collection_authorized) || Boolean(state?.active_task) || sharedBusy !== null"
+            :disabled="
+              (!entry.is_active && !entry.collection_authorized) ||
+              Boolean(state?.active_task) ||
+              sharedBusy !== null
+            "
             @click="toggleSharedEntry(entry)"
           >
             {{ entry.is_active ? '禁用' : '启用' }}
           </el-button>
           <el-button
             :loading="sharedBusy === entry.id"
-            :disabled="!entry.collection_authorized || Boolean(state?.active_task) || sharedBusy !== null"
+            :disabled="
+              !entry.collection_authorized || Boolean(state?.active_task) || sharedBusy !== null
+            "
             @click="testSharedEntry(entry)"
           >
             测试连接 / 验证
@@ -661,19 +667,35 @@ onUnmounted(stopPolling)
           <template v-if="state">
             <el-button
               type="primary"
-              :disabled="!entry.collection_authorized || entry.validation_status !== 'VALID' || Boolean(state.active_task) || sharedBusy !== null"
+              :disabled="
+                !entry.collection_authorized ||
+                entry.validation_status !== 'VALID' ||
+                Boolean(state.active_task) ||
+                sharedBusy !== null
+              "
               @click="startSharedEntry(state, 'smart')"
             >
               智能采集
             </el-button>
             <el-button
-              :disabled="!entry.collection_authorized || entry.validation_status !== 'VALID' || Boolean(state.active_task) || sharedBusy !== null"
+              :disabled="
+                !entry.collection_authorized ||
+                entry.validation_status !== 'VALID' ||
+                Boolean(state.active_task) ||
+                sharedBusy !== null
+              "
               @click="startSharedEntry(state, 'full')"
             >
               全量
             </el-button>
             <el-button
-              :disabled="!entry.collection_authorized || entry.validation_status !== 'VALID' || !state.full_verified || Boolean(state.active_task) || sharedBusy !== null"
+              :disabled="
+                !entry.collection_authorized ||
+                entry.validation_status !== 'VALID' ||
+                !state.full_verified ||
+                Boolean(state.active_task) ||
+                sharedBusy !== null
+              "
               @click="startSharedEntry(state, 'incremental')"
             >
               增量
@@ -685,13 +707,19 @@ onUnmounted(stopPolling)
               定时设置
             </el-button>
             <el-button
-              v-if="state.active_task && ['PENDING', 'RUNNING'].includes(state.active_task_status || '')"
+              v-if="
+                state.active_task && ['PENDING', 'RUNNING'].includes(state.active_task_status || '')
+              "
               @click="controlTask(state.active_task, 'pause')"
             >
               暂停
             </el-button>
             <el-button
-              v-if="state.active_task && state.active_task_status === 'PAUSED' && !activeTask(state)?.waiting_reason?.startsWith('等待 Worker')"
+              v-if="
+                state.active_task &&
+                state.active_task_status === 'PAUSED' &&
+                !activeTask(state)?.waiting_reason?.startsWith('等待 Worker')
+              "
               @click="controlTask(state.active_task, 'resume')"
             >
               继续
@@ -719,7 +747,11 @@ onUnmounted(stopPolling)
         <el-form-item label="优先分类 ID">
           <el-input v-model="sharedForm.priorities" placeholder="可选，多个数字 ID 用逗号分隔" />
         </el-form-item>
-        <el-alert title="日期留空表示不限制对应边界；全量任务可能耗时较长。" type="warning" :closable="false" />
+        <el-alert
+          title="日期留空表示不限制对应边界；全量任务可能耗时较长。"
+          type="warning"
+          :closable="false"
+        />
       </el-form>
       <template #footer>
         <el-button @click="sharedEditVisible = false">取消</el-button>
@@ -730,20 +762,38 @@ onUnmounted(stopPolling)
     </el-dialog>
     <el-dialog v-model="testVisible" title="共享入口连接测试结果" width="min(580px, 94vw)">
       <template v-if="testResult">
-        <el-alert :type="testResult.valid ? 'success' : 'error'" :title="testResult.detail" :closable="false" />
+        <el-alert
+          :type="testResult.valid ? 'success' : 'error'"
+          :title="testResult.detail"
+          :closable="false"
+        />
         <el-descriptions :column="1" border>
-          <el-descriptions-item label="结果代码">{{ testResult.code || 'PASS' }}</el-descriptions-item>
-          <el-descriptions-item label="检测阶段">{{ testResult.report.stage || '—' }}</el-descriptions-item>
-          <el-descriptions-item label="列表分页估计">{{ testResult.report.advertised_pages ?? '未知' }}</el-descriptions-item>
+          <el-descriptions-item label="结果代码">{{
+            testResult.code || 'PASS'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="检测阶段">{{
+            testResult.report.stage || '—'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="列表分页估计">{{
+            testResult.report.advertised_pages ?? '未知'
+          }}</el-descriptions-item>
           <el-descriptions-item label="列表 HTTP / 耗时">
-            {{ testResult.report.http_status ?? '—' }} / {{ testResult.report.elapsed_ms ?? '—' }} ms
+            {{ testResult.report.http_status ?? '—' }} /
+            {{ testResult.report.elapsed_ms ?? '—' }} ms
           </el-descriptions-item>
-          <el-descriptions-item label="解析帖子数量">{{ testResult.report.parsed_thread_count ?? '—' }}</el-descriptions-item>
-          <el-descriptions-item label="样本帖子 ID">{{ testResult.report.sample_thread_id ?? '—' }}</el-descriptions-item>
+          <el-descriptions-item label="解析帖子数量">{{
+            testResult.report.parsed_thread_count ?? '—'
+          }}</el-descriptions-item>
+          <el-descriptions-item label="样本帖子 ID">{{
+            testResult.report.sample_thread_id ?? '—'
+          }}</el-descriptions-item>
           <el-descriptions-item label="详情 HTTP / 耗时">
-            {{ testResult.report.detail_http_status ?? '—' }} / {{ testResult.report.detail_elapsed_ms ?? '—' }} ms
+            {{ testResult.report.detail_http_status ?? '—' }} /
+            {{ testResult.report.detail_elapsed_ms ?? '—' }} ms
           </el-descriptions-item>
-          <el-descriptions-item label="样本首页回复">{{ testResult.report.sample_reply_count ?? '—' }}</el-descriptions-item>
+          <el-descriptions-item label="样本首页回复">{{
+            testResult.report.sample_reply_count ?? '—'
+          }}</el-descriptions-item>
         </el-descriptions>
         <p>测试遇到限制将立即停止；不会自动重试，也不会写入反馈或启动正式任务。</p>
       </template>
