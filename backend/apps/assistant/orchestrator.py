@@ -37,7 +37,7 @@ SYSTEM_PROMPT = """你是 Phone Voice Insight 的只读数据分析助手。
 """
 
 
-def _time_context(question: str) -> tuple[str, dict[str, str]]:
+def _time_context(question: str) -> tuple[str, dict[str, Any]]:
     """Resolve relative dates on the server, never using the model's guessed year."""
     today = timezone.localdate()
     context = f"当前系统日期（服务器本地时区）：{today.isoformat()}。不得使用模型训练日期推断当前年份。"
@@ -66,7 +66,18 @@ def _time_context(question: str) -> tuple[str, dict[str, str]]:
                 "start_date": start.isoformat(),
                 "end_date": today.isoformat(),
             }
+    if any(marker in question for marker in ("全部时间", "全部历史", "所有历史", "不限时间", "全量历史")):
+        return context + " 用户明确要求查询全部历史数据。", {"all_time": True}
     return context, {}
+
+
+def _apply_time_filters(arguments: dict[str, Any], date_filters: dict[str, Any]) -> None:
+    if date_filters.get("all_time"):
+        arguments.pop("start_date", None)
+        arguments.pop("end_date", None)
+    else:
+        arguments.pop("all_time", None)
+    arguments.update(date_filters)
 
 
 class AssistantOrchestrator:
@@ -118,7 +129,7 @@ class AssistantOrchestrator:
                 route_mode = "controlled_fallback"
             # Server-resolved dates take precedence over dates hallucinated by the model.
             if date_filters and "start_date" in TOOL_MODELS[tool_name].model_fields:
-                tool_arguments.update(date_filters)
+                _apply_time_filters(tool_arguments, date_filters)
             yield {
                 "type": "status",
                 "stage": "retrieving" if tool_name == "query_posts" else "querying",
@@ -139,7 +150,7 @@ class AssistantOrchestrator:
                     raise
                 tool_name, tool_arguments = self._fallback_route(question, filters)
                 if date_filters and "start_date" in TOOL_MODELS[tool_name].model_fields:
-                    tool_arguments.update(date_filters)
+                    _apply_time_filters(tool_arguments, date_filters)
                 route_mode = "validated_fallback"
                 result = execute_tool(tool_name, tool_arguments)
             evidence = _extract_evidence(result)
