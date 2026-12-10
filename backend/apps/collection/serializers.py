@@ -30,7 +30,7 @@ class CollectionRunSerializer(serializers.ModelSerializer):
 
 class CollectionTaskSerializer(serializers.ModelSerializer):
     source_name = serializers.CharField(source="source_target.source.name", read_only=True)
-    product_name = serializers.CharField(source="source_target.product.name", read_only=True)
+    product_name = serializers.CharField(source="source_target.product.name", read_only=True, default="自动识别")
     target_name = serializers.CharField(source="source_target.name", read_only=True)
     runs = CollectionRunSerializer(many=True, read_only=True)
 
@@ -106,7 +106,7 @@ class CollectionTaskSerializer(serializers.ModelSerializer):
 class CollectionScheduleSerializer(serializers.ModelSerializer):
     source_target = serializers.PrimaryKeyRelatedField(queryset=SourceTarget.objects.all(), validators=[])
     source_name = serializers.CharField(source="source_target.source.name", read_only=True)
-    product_name = serializers.CharField(source="source_target.product.name", read_only=True)
+    product_name = serializers.CharField(source="source_target.product.name", read_only=True, default="自动识别")
     target_name = serializers.CharField(source="source_target.name", read_only=True)
 
     class Meta:
@@ -155,8 +155,8 @@ class CollectionTargetStateSerializer(serializers.ModelSerializer):
     source_id = serializers.IntegerField(source="source_target.source_id", read_only=True)
     source_code = serializers.CharField(source="source_target.source.code", read_only=True)
     source_name = serializers.CharField(source="source_target.source.name", read_only=True)
-    product_id = serializers.IntegerField(source="source_target.product_id", read_only=True)
-    product_name = serializers.CharField(source="source_target.product.name", read_only=True)
+    product_id = serializers.IntegerField(source="source_target.product_id", read_only=True, allow_null=True)
+    product_name = serializers.CharField(source="source_target.product.name", read_only=True, default="自动识别")
     target_name = serializers.CharField(source="source_target.name", read_only=True)
     target_url = serializers.CharField(source="source_target.target_url", read_only=True)
     active_task_status = serializers.CharField(source="active_task.status", read_only=True, allow_null=True)
