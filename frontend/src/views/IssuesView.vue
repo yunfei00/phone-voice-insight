@@ -8,6 +8,7 @@ import {
   savePagePreference,
   getDashboardIssue,
   getDashboardIssues,
+  getSources,
   getTaxonomy,
 } from '@/api'
 import DashboardFilters from '@/components/DashboardFilters.vue'
@@ -16,6 +17,7 @@ import type {
   DashboardIssue,
   DashboardIssueDetail,
   TaxonomyTag,
+  SourceTarget,
 } from '@/types/api'
 
 const route = useRoute()
@@ -23,6 +25,7 @@ const router = useRouter()
 const filters = ref<FilterValues>({
   product_id: route.query.product_id ? Number(route.query.product_id) : undefined,
   source_id: route.query.source_id ? Number(route.query.source_id) : undefined,
+  source_target_id: route.query.source_target_id ? Number(route.query.source_target_id) : undefined,
   start_date: String(route.query.start_date || ''),
   end_date: String(route.query.end_date || ''),
 })
@@ -31,6 +34,7 @@ const category = ref(String(route.query.category || ''))
 const severity = ref('')
 const ordering = ref('-feedback_count')
 const domains = ref<TaxonomyTag[]>([])
+const entries = ref<SourceTarget[]>([])
 const rows = ref<DashboardIssue[]>([])
 const total = ref(0)
 const page = ref(1)
@@ -114,7 +118,7 @@ onMounted(async () => {
   try {
     const saved = await getPagePreference('issues')
     const query = route.query
-    for (const key of ['product_id', 'source_id'] as const) {
+    for (const key of ['product_id', 'source_id', 'source_target_id'] as const) {
       if (query[key] === undefined && typeof saved[key] === 'number')
         filters.value[key] = saved[key] as number
     }
@@ -131,6 +135,13 @@ onMounted(async () => {
     /* preferences are optional */
   }
   domains.value = (await getTaxonomy()).domains
+  try {
+    entries.value = (await getSources({ page_size: 100 })).results.flatMap(
+      (source) => source.targets,
+    )
+  } catch {
+    // Existing issue filters work independently of the entry list.
+  }
   await load(route.query.from !== 'comparison')
 })
 </script>
@@ -155,19 +166,37 @@ onMounted(async () => {
         "
       />
       <div class="issue-filters">
-        <el-select v-model="category" clearable placeholder="一级分类" @change="load"
+        <el-select
+          v-model="filters.source_target_id"
+          clearable
+          placeholder="全部采集入口"
+          @change="
+            () => {
+              page = 1
+              load()
+            }
+          "
+        >
+          <el-option
+            v-for="entry in entries"
+            :key="entry.id"
+            :label="entry.name"
+            :value="entry.id"
+          />
+        </el-select>
+        <el-select v-model="category" clearable placeholder="一级分类" @change="() => load()"
           ><el-option
             v-for="item in domains"
             :key="item.tag_id"
             :label="item.name"
             :value="item.tag_id" /></el-select
-        ><el-select v-model="severity" clearable placeholder="严重程度" @change="load"
+        ><el-select v-model="severity" clearable placeholder="严重程度" @change="() => load()"
           ><el-option
             v-for="item in ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW', 'INFO']"
             :key="item"
             :label="severityLabel(item)"
             :value="item" /></el-select
-        ><el-select v-model="ordering" @change="load"
+        ><el-select v-model="ordering" @change="() => load()"
           ><el-option label="反馈最多" value="-feedback_count" /><el-option
             label="最近出现"
             value="-last_seen" /><el-option label="近 7 天最多" value="-recent_count" /><el-option
@@ -179,7 +208,7 @@ onMounted(async () => {
           clearable
           placeholder="搜索问题关键词"
           @keyup.enter="load"
-        /><el-button type="primary" @click="load">搜索</el-button>
+        /><el-button type="primary" @click="() => load()">搜索</el-button>
       </div>
     </section>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />

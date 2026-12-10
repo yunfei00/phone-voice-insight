@@ -6,7 +6,7 @@ import hashlib
 import re
 from collections.abc import Iterable
 from datetime import datetime
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 from bs4 import BeautifulSoup, Tag
 
@@ -66,6 +66,77 @@ def _canonical_thread_url(thread_id: str) -> str:
 
 def _extract_count(node: Tag, selector: str) -> str:
     return _direct_text(node.select_one(selector))
+
+
+def parse_forum_page(html: str, *, forum_id: int) -> list[RawRecord]:
+    """Read only the public forum table, never sidebar recommendations."""
+    soup = BeautifulSoup(html, "html.parser")
+    table = soup.select_one(f'#threadlisttableid[summary="forum_{forum_id}"]')
+    if table is None:
+        return []
+    rows: list[RawRecord] = []
+    seen: set[str] = set()
+    for row in table.select('[id^="normalthread_"], [id^="stickthread_"]'):
+        anchor = row.select_one("a.list-tit[href]")
+        if anchor is None:
+            continue
+        url = urlparse(urljoin("https://club.honor.com/cn/", str(anchor.get("href", ""))))
+        match = _THREAD_PATH_PATTERN.fullmatch(url.path.removeprefix("/cn/"))
+        if url.netloc != "club.honor.com" or url.scheme != "https" or match is None:
+            continue
+        thread_id = match.group("thread_id")
+        title = _text(anchor)
+        if not title or thread_id in seen:
+            continue
+        seen.add(thread_id)
+        time_node = row.select_one(".forumlist-sinfo em")
+        time_label = _text(time_node)
+        shown_time = _time_from_node(time_node)
+        categories = row.select_one(".thd_sort a[href]")
+        category_path = str(categories.get("href", "")) if categories is not None else ""
+        category = re.fullmatch(rf"(?:/cn/)?forum-{forum_id}-(\d+)-\d+\.html", urlparse(category_path).path)
+        rows.append(
+            RawRecord(
+                external_id=f"thread_link:{thread_id}",
+                record_type="THREAD_LINK",
+                payload={
+                    "thread_id": thread_id,
+                    "thread_url": _canonical_thread_url(thread_id),
+                    "title": title,
+                    "forum_id": forum_id,
+                    "forum_category": _text(categories),
+                    "forum_category_id": category.group(1) if category else "",
+                    "topic_tags": [_text(tag) for tag in row.select(".plate-name a") if _text(tag)],
+                    "is_pinned": str(row.get("id", "")).startswith("stickthread_")
+                    or row.select_one('img[alt*="置顶"], img[title*="置顶"]') is not None,
+                    "published_at_raw": shown_time if "发表时间" in time_label else "",
+                    "latest_reply_time": shown_time if "最新评论" in time_label else "",
+                    "view_count": _extract_count(row, ".list-view"),
+                    "reply_count": _extract_count(row, ".thd-comment"),
+                    "like_count": _extract_count(row, ".like-num"),
+                },
+            )
+        )
+    return rows
+
+
+def extract_forum_page_count(html: str, *, forum_id: int, query: str) -> int | None:
+    soup = BeautifulSoup(html, "html.parser")
+    pattern = re.compile(rf"/cn/forum-{forum_id}-([1-9]\d*)\.html")
+    pages: set[int] = set()
+    for anchor in soup.select("#fd_page_top a[href], #fd_page_bottom a[href]"):
+        try:
+            url = urlparse(urljoin("https://club.honor.com/cn/", str(anchor["href"])))
+        except ValueError:
+            continue
+        if (
+            url.scheme == "https"
+            and url.netloc == "club.honor.com"
+            and url.query == query
+            and (match := pattern.fullmatch(url.path))
+        ):
+            pages.add(int(match.group(1)))
+    return max(pages, default=None)
 
 
 def parse_topic_page(html: str, *, topic_id: int) -> list[RawRecord]:
@@ -164,9 +235,15 @@ def extract_thread_page_count(html: str, *, thread_id: str) -> int:
 
     soup = BeautifulSoup(html, "html.parser")
     pages = {1}
-    pattern = re.compile(rf"thread-{re.escape(thread_id)}-(\d+)-\d+\.html")
+    pattern = re.compile(rf"/cn/thread-{re.escape(thread_id)}-([1-9]\d*)-1\.html")
     for anchor in soup.find_all("a", href=True):
-        if match := pattern.search(str(anchor.get("href", ""))):
+        try:
+            url = urlparse(urljoin("https://club.honor.com/cn/", str(anchor.get("href", ""))))
+        except ValueError:
+            continue
+        if url.scheme != "https" or url.netloc != "club.honor.com":
+            continue
+        if match := pattern.fullmatch(url.path):
             pages.add(int(match.group(1)))
     return max(pages)
 
@@ -331,7 +408,9 @@ def _extract_op_metadata(soup: BeautifulSoup) -> tuple[str, str, str]:
     if desktop_meta is not None:
         published_at_raw = published_at_raw or _time_from_node(desktop_meta)
         role_text = role_text or str(desktop_meta.get("data-author-role", ""))
-        device_source = device_source or str(desktop_meta.get("data-device-source", ""))
+        device_source = (
+            device_source or str(desktop_meta.get("data-device-source", "")) or _text(desktop_meta.select_one(".fmty"))
+        )
     if not published_at_raw:
         published_at_raw = _time_from_node(soup.select_one(".wapFirstThread, .hbtTbox, .thread-content, .post-meta"))
     return role_text, device_source, published_at_raw
@@ -406,6 +485,7 @@ def _nested_records(
                         **_region_metadata(node),
                         thread_id=thread_id,
                         comment_id=comment_id,
+                        device_source=_text(node.select_one(".hbt-fphone, .newPhonetype, .device-source")),
                         has_image=image_count > 0,
                         image_count=image_count,
                         parent_resolution="post" if parent_pid else "thread_fallback",
@@ -432,6 +512,7 @@ def parse_thread_page(
     soup = BeautifulSoup(html, "html.parser")
     title = _text(soup.select_one(".hbtTbox h1, h1.thread-title, #thread_subject"))
     content_node = soup.select_one(".wapFirstThread, [id^='postmessage_'], .thread-content")
+    desktop_op = content_node if content_node and str(content_node.get("id", "")).startswith("postmessage_") else None
     content, image_count = _clean_content(content_node)
     if not title:
         title = str(listing_data.get("title", ""))
@@ -439,6 +520,7 @@ def parse_thread_page(
         content = title
 
     role_text, device_source, published_at_raw = _extract_op_metadata(soup)
+    published_at_raw = published_at_raw or str(listing_data.get("published_at_raw") or "")
     published_at = parse_honor_datetime(published_at_raw, reference=fetched_at)
     topic_tags = _topic_tags(soup)
     if not topic_tags:
@@ -463,6 +545,9 @@ def parse_thread_page(
                 device_source=device_source,
                 topic_tags=topic_tags,
                 forum_name=listing_data.get("forum_name"),
+                forum_id=listing_data.get("forum_id"),
+                forum_category=listing_data.get("forum_category"),
+                forum_category_id=listing_data.get("forum_category_id"),
                 topic_name=listing_data.get("topic_name"),
                 view_count=listing_data.get("view_count"),
                 reply_count=listing_data.get("reply_count"),
@@ -476,6 +561,12 @@ def parse_thread_page(
     records = [thread_record]
 
     for index, container in enumerate(_reply_containers(soup), start=1):
+        if (
+            desktop_op is not None
+            and any(node is desktop_op for node in container.descendants)
+            and re.search(r"thread-\d+-1-\d+\.html", thread_url)
+        ):
+            continue
         pid = _extract_pid(container)
         content_node = container.select_one(".viewContPl, [id^='postmessage_'], .reply-content")
         reply_content, reply_image_count = _clean_content(content_node)
@@ -515,7 +606,7 @@ def parse_thread_page(
                         thread_id=thread_id,
                         post_id=pid,
                         floor=floor,
-                        device_source=_text(container.select_one(".hbt-fphone, .device-source")),
+                        device_source=_text(container.select_one(".hbt-fphone, .device-source, .authi .fmty")),
                         has_image=reply_image_count > 0,
                         image_count=reply_image_count,
                     ),

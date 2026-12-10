@@ -1,0 +1,315 @@
+from __future__ import annotations
+
+from collections import Counter
+from io import StringIO
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from collectors.base import NormalizedReview
+from collectors.honor_club.client import HonorClubClient, validate_honor_url
+from collectors.honor_club.collector import HonorClubCollector
+from collectors.honor_club.parser import extract_thread_page_count, parse_forum_page, parse_thread_page
+from collectors.honor_club.product_identity import identify_product
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.test import override_settings
+from rest_framework.test import APIClient
+
+from apps.collection.models import CollectionDiscoveredThread, CollectionSourceLease
+from apps.collection.services.collection_runner import run_collection
+from apps.collection.services.orchestration import create_collection_task, shared_collection_allowed
+from apps.collection.services.review_persistence import persist_review
+from apps.products.models import Product
+from apps.reviews.models import PendingHonorReview, ReviewDiscovery, ReviewRecord
+from apps.sources.models import DataSource, SourceTarget
+from apps.sources.services.cleanup import CleanupBlocked, cleanup_preview, execute_cleanup
+
+ALIASES = {1: ["荣耀 Power"], 2: ["荣耀 Power 2"]}
+
+
+@pytest.mark.django_db
+def test_pause_queue_resume_and_gate_backfill(source_target: SourceTarget, api_client: APIClient) -> None:
+    task = create_collection_task(source_target=source_target, task_type="FULL")
+    prefix = f"/api/v1/collection-tasks/{task.pk}"
+    assert api_client.post(f"{prefix}/pause/").status_code == 202
+    task.refresh_from_db()
+    assert task.status == "PAUSED"
+    from unittest.mock import patch
+
+    with patch("apps.collection.views.enqueue_collection_task") as enqueue:
+        assert api_client.post(f"{prefix}/resume/").status_code == 202
+        enqueue.assert_called_once_with(task.pk, force=True)
+    CollectionDiscoveredThread.objects.create(
+        task=task,
+        thread_id="120",
+        topic_page=1,
+        status="FAILED",
+        thread_url="https://club.honor.com/cn/thread-120-1-1.html",
+    )
+    response = api_client.post("/api/v1/collection-tasks/historical-backfill/", {"history_task_id": task.pk})
+    assert response.status_code == 403
+
+
+@pytest.mark.django_db
+@override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=True)
+def test_backfill_only_queues_failed_selected_threads(product: Product, api_client: APIClient) -> None:
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    target = SourceTarget.objects.create(
+        source=source,
+        product=product,
+        name="补采历史入口",
+        target_type="TOPIC",
+        target_url="https://club.honor.com/cn/threadtopic-595-1.html",
+    )
+    history = create_collection_task(source_target=target, task_type="FULL")
+    history.status = "FAILED"
+    history.save(update_fields=("status",))
+    for tid, status in [("120", "FAILED"), ("121", "SUCCESS")]:
+        CollectionDiscoveredThread.objects.create(
+            task=history,
+            thread_id=tid,
+            topic_page=1,
+            status=status,
+            thread_url=f"https://club.honor.com/cn/thread-{tid}-1-1.html",
+        )
+    from unittest.mock import patch
+
+    from apps.collection.models import CollectionTask
+
+    with patch("apps.collection.views.enqueue_collection_task") as enqueue:
+        response = api_client.post(
+            "/api/v1/collection-tasks/historical-backfill/",
+            {"history_task_id": history.pk, "scope": "failed"},
+        )
+        assert response.status_code == 201
+        task = CollectionTask.objects.get(pk=response.data["id"])
+        enqueue.assert_called_once_with(task.pk)
+    assert task.last_checkpoint == {"phase": "collection", "historical_backfill": True}
+    assert list(task.discovered_threads.values_list("thread_id", flat=True)) == ["120"]
+
+
+@pytest.mark.parametrize(
+    ("device", "text", "official", "selected", "status"),
+    [
+        ("来自\uff1a荣耀Power", "没有网络", False, 1, "MATCHED"),
+        ("来自\uff1a荣耀Power2", "没有网络", False, 2, "MATCHED"),
+        ("浏览器", "我的荣耀 Power 2 断流", False, 2, "MATCHED"),
+        ("荣耀 Power2", "我的荣耀 Power 断流", False, None, "CONFLICT"),
+        ("荣耀 Power2", "", True, None, "CONTEXT_ONLY"),
+        ("荣耀 Magic900", "", False, None, "UNREGISTERED"),
+        ("PC-VOC", "", False, None, "PENDING"),
+    ],
+)
+def test_identity(device: str, text: str, official: bool, selected: int | None, status: str) -> None:
+    result = identify_product(device=device, text=text, official=official, aliases=ALIASES)
+    assert result.feedback_product_id == selected
+    assert result.status == status
+
+
+def test_forum_dom_excludes_sidebar_duplicates_and_external_links() -> None:
+    html = """
+    <div id="threadlisttableid" summary="forum_4508">
+        <div id="stickthread_120">
+            <a class="list-tit" href="thread-120-1-1.html?extra=page%3D1">置顶</a>
+            <span class="thd_sort"><a href="forum-4508-11886-1.html?filter=lastpost">通信</a></span>
+            <div class="forumlist-sinfo"><em>发表时间 <span title="2026-12-09 08:00">今天</span></em></div>
+            <span class="thd-comment">2</span>
+        </div>
+        <div id="normalthread_120"><a class="list-tit" href="thread-120-1-1.html">重复</a></div>
+        <div id="normalthread_121">
+            <a class="list-tit" href="https://example.com/cn/thread-121-1-1.html">外链</a>
+        </div>
+    </div>
+    <div id="normalthread_999"><a class="list-tit" href="thread-999-1-1.html">推荐</a></div>
+    """
+    (row,) = parse_forum_page(html, forum_id=4508)
+    assert row.payload["thread_id"] == "120"
+    assert row.payload["is_pinned"] is True
+    assert row.payload["forum_category_id"] == "11886"
+    assert row.payload["published_at_raw"] == "2026-12-09 08:00"
+    assert row.payload["reply_count"] == "2"
+    assert not parse_forum_page(html, forum_id=5268)
+
+
+def test_desktop_device_fields_are_floor_specific() -> None:
+    rows = parse_thread_page(
+        """
+        <h1 id="thread_subject">帖子标题</h1>
+        <div id="post_100"><div class="authi"><em class="fmty">来自&#65306;荣耀Power</em></div>
+        <div id="postmessage_100">帖子正文</div></div>
+        <div id="post_101"><div class="authi"><em class="fmty">来自&#65306;荣耀Power2</em></div>
+        <div id="postmessage_101">回复正文</div></div>
+        """,
+        thread_id="120",
+        thread_url="https://club.honor.com/cn/thread-120-1-1.html",
+        listing_data={},
+    )
+    assert [row.payload["raw_data"]["device_source"] for row in rows] == [
+        "来自\uff1a荣耀Power",
+        "来自\uff1a荣耀Power2",
+    ]
+
+
+def test_reply_page_count_ignores_unrelated_and_untrusted_links() -> None:
+    html = """
+        <a href="thread-120-2-1.html?extra=page%3D1">下一页</a>
+        <a href="/cn/thread-120-12-1.html">末页</a>
+        <a href="/cn/thread-120-42-2.html">非标准页</a>
+        <a href="/cn/thread-121-900-1.html">推荐帖子</a>
+        <a href="https://example.com/cn/thread-120-999-1.html">不可信链接</a>
+        <a href="/cn/other.html?next=thread-120-888-1.html">非分页链接</a>
+    """
+    assert extract_thread_page_count(html, thread_id="120") == 12
+
+
+@pytest.mark.parametrize(
+    ("path", "allowed"),
+    [
+        ("forum-5268-2.html?filter=dateline", True),
+        ("forum-4508-2.html?filter=lastpost", True),
+        ("forum-4508-2.html?filter=lastpost&page=4", False),
+        ("forum-4508-11886-1.html?filter=lastpost", False),
+        ("thread-120-1-1.html?filter=lastpost", False),
+    ],
+)
+def test_forum_url_allowlist(path: str, allowed: bool) -> None:
+    assert validate_honor_url(f"https://club.honor.com/cn/{path}")[0] is allowed
+
+
+@pytest.mark.django_db
+@override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=False)
+def test_authorization_applies_even_to_forum_url_on_legacy_target(product: Product) -> None:
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    target = SourceTarget(
+        source=source,
+        product=product,
+        target_type="COMMUNITY",
+        target_url="https://club.honor.com/cn/forum-5268-1.html",
+    )
+    assert not shared_collection_allowed(target)
+
+
+@pytest.mark.django_db
+def test_discovery_preserves_owner_and_blocks_unsafe_cleanup(
+    product: Product, source: DataSource, source_target: SourceTarget, api_client: APIClient
+) -> None:
+    assert api_client is not None
+    other_product = Product.objects.create(brand=product.brand, name="另一手机", normalized_name="OTHERPHONE")
+    other = SourceTarget.objects.create(source=source, product=other_product, name="第二入口", target_type="COMMUNITY")
+    review = NormalizedReview(
+        external_id="thread:123", parent_external_id=None, record_type="THREAD", title="主题", content="正文"
+    )
+    canonical = persist_review(source_target, review).review
+    assert canonical is not None
+    for _ in range(2):
+        result = persist_review(other, review)
+        assert not result.inserted
+        assert result.review is not None and result.review.pk == canonical.pk
+    canonical.refresh_from_db()
+    assert canonical.product_id == product.pk
+    assert canonical.source_target_id == source_target.pk
+    assert ReviewDiscovery.objects.filter(review=canonical, source_target=other).count() == 1
+    visible = api_client.get("/api/v1/reviews/", {"source_target": other.pk})
+    assert visible.status_code == 200
+    assert [record["id"] for record in visible.data["results"]] == [canonical.pk]
+    preview = cleanup_preview(source_target)
+    assert preview["thread_count"] == 0
+    assert preview["shared_record_count"] == 1
+    operator = get_user_model().objects.get(username="test-admin")
+    with pytest.raises(CleanupBlocked, match="共享反馈"):
+        execute_cleanup(source_target.pk, operator)
+    execute_cleanup(other.pk, operator)
+    canonical.refresh_from_db()
+    assert not ReviewDiscovery.objects.filter(review=canonical).exists()
+
+
+@pytest.mark.django_db
+@override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=True)
+def test_mock_forum_three_pages_resume_and_rematch(product: Product, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "apps.collection.services.honor_full.shutil.disk_usage",
+        lambda _: SimpleNamespace(free=20 * 1024**3, used=40 * 1024**3, total=60 * 1024**3),
+    )
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    power, _ = Product.objects.get_or_create(
+        normalized_name="HONOR_POWER",
+        defaults={"name": "荣耀 Power", "brand": product.brand},
+    )
+    target = SourceTarget.objects.create(
+        source=source,
+        name="模拟共享版块",
+        target_type="PRODUCT_FORUM",
+        target_url="https://club.honor.com/cn/forum-5268-1.html?filter=dateline",
+        config_json={"full_chunk_reply_pages": 1, "min_free_gib": 1},
+    )
+    requests: Counter[str] = Counter()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requests[path] += 1
+        if "forum-" in path:
+            html = """
+            <div id="fd_page_top"><a href="forum-5268-1.html?filter=dateline">1</a></div>
+            <div id="threadlisttableid" summary="forum_5268">
+            <div id="normalthread_120"><a class="list-tit" href="thread-120-1-1.html">反馈</a></div></div>
+            """
+        else:
+            page = int(path.split("-")[2])
+            reply_model = "荣耀Power2" if page != 3 else "荣耀测试新型号"
+            op = (
+                '<div id="post_90"><div class="authi"><em class="fmty">荣耀Power</em></div>'
+                '<div id="postmessage_90">信号差</div></div>'
+                if page == 1
+                else ""
+            )
+            html = f"""
+            <h1 id="thread_subject">反馈</h1>{op}
+            <a href="thread-120-3-1.html">3</a>
+            <div id="post_{90 + page}"><div class="authi"><em class="fmty">{reply_model}</em></div>
+            <div id="postmessage_{90 + page}">导航定位漂移</div></div>
+            """
+        return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+    def fresh_collector(_: str) -> HonorClubCollector:
+        return HonorClubCollector(HonorClubClient(transport=httpx.MockTransport(serve), sleeper=lambda _: None))
+
+    monkeypatch.setattr("apps.collection.services.collection_runner.get_collector", fresh_collector)
+    task = create_collection_task(source_target=target, task_type="FULL")
+    first = run_collection(task.pk)
+    assert first.continuation_required
+    task.refresh_from_db()
+    assert task.discovered_threads.get().next_reply_page == 2
+    monkeypatch.setattr(
+        "apps.collection.services.honor_full.shutil.disk_usage",
+        lambda _: SimpleNamespace(free=0, used=60 * 1024**3, total=60 * 1024**3),
+    )
+    run_collection(task.pk)
+    task.refresh_from_db()
+    assert task.status == "PAUSED"
+    assert task.waiting_reason.startswith("DISK_GUARD")
+    assert task.discovered_threads.get().next_reply_page == 2
+    assert not CollectionSourceLease.objects.filter(owner_task=task).exists()
+    monkeypatch.setattr(
+        "apps.collection.services.honor_full.shutil.disk_usage",
+        lambda _: SimpleNamespace(free=20 * 1024**3, used=40 * 1024**3, total=60 * 1024**3),
+    )
+    task.transition_to("PENDING")
+    task.save(update_fields=("status",))
+    for _ in range(4):
+        result = run_collection(task.pk)
+        if not result.continuation_required:
+            break
+    assert result.completion_verified
+    assert task.discovered_threads.get().reply_pages_scanned == 3
+    assert sum(requests.values()) == 4
+    assert ReviewRecord.objects.get(external_id="thread:120").product_id == power.pk
+    assert ReviewRecord.objects.get(external_id="honor_post:91").product_id == product.pk
+    assert ReviewRecord.objects.filter(source_target=target).count() == 3
+    pending = PendingHonorReview.objects.get(source_target=target)
+    assert pending.identity_status == "UNREGISTERED"
+    assert pending.external_id == "honor_post:93"
+    new_model = Product.objects.create(name="荣耀测试新型号", normalized_name="HONOR_TEST_NEW", brand=product.brand)
+    call_command("rematch_honor_reviews", stdout=StringIO())
+    assert not PendingHonorReview.objects.filter(pk=pending.pk).exists()
+    assert ReviewRecord.objects.get(external_id="honor_post:93").product_id == new_model.pk

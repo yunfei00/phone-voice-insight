@@ -5,7 +5,7 @@ from typing import Any
 from django.db import transaction
 from django.db.models import Exists, OuterRef
 from django.utils import timezone
-from rest_framework import status
+from rest_framework import serializers, status
 from rest_framework.decorators import action
 from rest_framework.mixins import CreateModelMixin, ListModelMixin, RetrieveModelMixin
 from rest_framework.request import Request
@@ -15,6 +15,7 @@ from rest_framework.viewsets import GenericViewSet, ModelViewSet, ReadOnlyModelV
 from apps.accounts.models import UserRole
 from apps.accounts.permissions import IsAdministrator, get_user_role
 from apps.collection.models import (
+    CollectionDiscoveredThread,
     CollectionSchedule,
     CollectionSourceLease,
     CollectionStatus,
@@ -22,6 +23,7 @@ from apps.collection.models import (
     CollectionTask,
     CollectionTaskType,
     CollectionTriggerType,
+    DiscoveryStatus,
 )
 from apps.collection.serializers import (
     CollectionScheduleSerializer,
@@ -34,10 +36,21 @@ from apps.collection.services.orchestration import (
     create_collection_task,
     release_source_lease,
     release_target,
+    shared_collection_allowed,
 )
 from apps.collection.services.smart_collection import SmartCollectionRejected, start_smart_collection
 from apps.collection.tasks import dispatch_next_source_task, enqueue_collection_task
 from apps.reviews.models import ReviewRecord
+
+
+class BackfillRequestSerializer(serializers.Serializer):
+    history_task_id = serializers.IntegerField(min_value=1)
+    product_id = serializers.IntegerField(min_value=1, required=False)
+    start_date = serializers.DateField(required=False)
+    end_date = serializers.DateField(required=False)
+    scope = serializers.ChoiceField(choices=("failed", "discrepancy", "selected"), default="failed")
+    thread_ids = serializers.ListField(child=serializers.RegexField(r"^[0-9]{1,20}$"), required=False, max_length=100)
+    limit = serializers.IntegerField(min_value=1, max_value=100, default=20)
 
 
 class CollectionTaskViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin, GenericViewSet):
@@ -50,6 +63,105 @@ class CollectionTaskViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin
     filterset_fields = ("status", "task_type", "source_target", "source_target__source")
     search_fields = ("source_target__name", "source_target__product__name", "error_message")
     ordering_fields = ("created_at", "started_at", "finished_at", "status")
+
+    @action(detail=False, methods=("post",), url_path="historical-backfill")
+    def historical_backfill(self, request: Request) -> Response:
+        form = BackfillRequestSerializer(data=request.data)
+        form.is_valid(raise_exception=True)
+        data = form.validated_data
+        history = self.get_queryset().filter(pk=data["history_task_id"]).first()
+        if history is None:
+            return Response({"detail": "历史任务不存在"}, status=status.HTTP_404_NOT_FOUND)
+        target = history.source_target
+        from django.conf import settings
+        from django.db.models import F
+
+        if target.source.code != "HONOR_CLUB" or not settings.HONOR_SHARED_COLLECTION_AUTHORIZED:
+            return Response({"detail": "荣耀历史补采需要采集授权"}, status=status.HTTP_403_FORBIDDEN)
+        rows = history.discovered_threads.order_by("id")
+        if data["scope"] == "failed":
+            rows = rows.filter(status=DiscoveryStatus.FAILED)
+        elif data["scope"] == "discrepancy":
+            rows = rows.filter(source_reported_reply_count__gt=F("collected_reply_count"))
+        elif not data.get("thread_ids"):
+            return Response({"detail": "请选择至少一个帖子 ID"}, status=status.HTTP_400_BAD_REQUEST)
+        if ids := data.get("thread_ids"):
+            rows = rows.filter(thread_id__in=ids)
+        if any(data.get(key) for key in ("product_id", "start_date", "end_date")):
+            known = ReviewRecord.objects.filter(source=target.source, record_type="THREAD")
+            from django.db.models import Value
+            from django.db.models.functions import Concat
+
+            if data.get("product_id"):
+                known = known.filter(product_id=data["product_id"])
+            for field, lookup in (("start_date", "gte"), ("end_date", "lte")):
+                if data.get(field):
+                    known = known.filter(**{f"published_at__date__{lookup}": data[field]})
+            rows = rows.annotate(thread_external=Concat(Value("thread:"), "thread_id")).filter(
+                thread_external__in=known.values("external_id")
+            )
+        selected = list(rows[: data["limit"]])
+        if not selected:
+            return Response({"detail": "没有符合条件的已发现帖子"}, status=status.HTTP_400_BAD_REQUEST)
+        try:
+            with transaction.atomic():
+                task = create_collection_task(source_target=target, task_type=CollectionTaskType.FULL)
+                task.last_checkpoint = {"phase": "collection", "historical_backfill": True}
+                task.save(update_fields=("last_checkpoint", "updated_at"))
+                CollectionDiscoveredThread.objects.bulk_create(
+                    [
+                        CollectionDiscoveredThread(
+                            task=task,
+                            thread_id=item.thread_id,
+                            topic_page=item.topic_page,
+                            thread_url=item.thread_url,
+                            listing_data=item.listing_data,
+                        )
+                        for item in selected
+                    ]
+                )
+        except CollectionAlreadyActive:
+            return Response({"detail": "已有活动任务"}, status=status.HTTP_409_CONFLICT)
+        enqueue_collection_task(task.pk)
+        return Response(self.get_serializer(task).data, status=status.HTTP_201_CREATED)
+
+    @action(detail=True, methods=("post",))
+    def pause(self, request: Request, pk: str | None = None) -> Response:
+        del request, pk
+        with transaction.atomic():
+            task = CollectionTask.objects.select_for_update().get(pk=self.get_object().pk)
+            if task.status not in {CollectionStatus.PENDING, CollectionStatus.RUNNING} or not (
+                task.task_type == CollectionTaskType.FULL or task.source_target.product_id is None
+            ):
+                return Response({"detail": "当前任务不支持暂停"}, status=status.HTTP_409_CONFLICT)
+            task.transition_to(CollectionStatus.PAUSED)
+            task.waiting_reason = "等待 Worker 保存进度" if task.execution_token else "用户暂停采集"
+            task.dispatch_token = None
+            task.dispatched_at = None
+            task.save(update_fields=("status", "waiting_reason", "dispatch_token", "dispatched_at", "updated_at"))
+            if task.execution_token is None:
+                release_source_lease(task.pk)
+        return Response({"status": task.status}, status=status.HTTP_202_ACCEPTED)
+
+    @action(detail=True, methods=("post",))
+    def resume(self, request: Request, pk: str | None = None) -> Response:
+        del request, pk
+        with transaction.atomic():
+            task = CollectionTask.objects.select_for_update().get(pk=self.get_object().pk)
+            if not shared_collection_allowed(task.source_target):
+                return Response({"detail": "共享入口尚未取得采集授权"}, status=status.HTTP_403_FORBIDDEN)
+            if task.status != CollectionStatus.PAUSED or task.execution_token is not None:
+                return Response({"detail": "任务尚未完成暂停"}, status=status.HTTP_409_CONFLICT)
+            if task.last_checkpoint.get("historical_backfill"):
+                from django.conf import settings
+
+                if not settings.HONOR_SHARED_COLLECTION_AUTHORIZED:
+                    return Response({"detail": "荣耀历史补采需要采集授权"}, status=status.HTTP_403_FORBIDDEN)
+            task.transition_to(CollectionStatus.PENDING)
+            task.waiting_reason = "等待来源调度"
+            task.save(update_fields=("status", "waiting_reason", "updated_at"))
+        enqueue_collection_task(task.pk, force=True)
+        return Response({"status": task.status}, status=status.HTTP_202_ACCEPTED)
 
     def get_permissions(self) -> Sequence[Any]:
         if self.action == "recover_stale":
@@ -85,11 +197,15 @@ class CollectionTaskViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin
             return Response({"detail": "缺少任务 ID"}, status=status.HTTP_404_NOT_FOUND)
         with transaction.atomic():
             task = CollectionTask.objects.select_for_update().get(pk=pk)
+            if not shared_collection_allowed(task.source_target):
+                return Response({"detail": "共享入口尚未取得采集授权"}, status=status.HTTP_403_FORBIDDEN)
             if (
                 task.status in {CollectionStatus.FAILED, CollectionStatus.SUCCESS}
                 and get_user_role(request.user) != UserRole.ADMIN
             ):
                 return Response({"detail": "仅管理员可重新执行历史任务"}, status=status.HTTP_403_FORBIDDEN)
+            if task.status == CollectionStatus.SUCCESS and task.last_checkpoint.get("historical_backfill"):
+                return Response({"detail": "请创建新的历史补采任务"}, status=status.HTTP_409_CONFLICT)
             if task.status in {
                 CollectionStatus.RUNNING,
                 CollectionStatus.PAUSED,
@@ -117,6 +233,11 @@ class CollectionTaskViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin
                 task.error_message = ""
                 if previous_status == CollectionStatus.SUCCESS:
                     task.last_checkpoint = {}
+                elif task.last_checkpoint.get("phase") == "completed":
+                    task.discovered_threads.filter(status=DiscoveryStatus.FAILED).update(
+                        status=DiscoveryStatus.PENDING, attempts=0, last_error=""
+                    )
+                    task.last_checkpoint = {**task.last_checkpoint, "phase": "collection", "completed": False}
                 task.save(update_fields=("status", "error_message", "last_checkpoint", "updated_at"))
 
         async_result = enqueue_collection_task(task.id, force=True)
@@ -138,7 +259,9 @@ class CollectionTaskViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin
             task = CollectionTask.objects.select_for_update().get(pk=self.get_object().pk)
             if task.status in (CollectionStatus.CANCELLED, CollectionStatus.STOPPING):
                 return Response({"task_id": task.id, "status": task.status})
-            if task.status == CollectionStatus.PENDING:
+            if task.status == CollectionStatus.PENDING or (
+                task.status == CollectionStatus.PAUSED and task.execution_token is None
+            ):
                 source_id = task.source_target.source_id
                 task.transition_to(CollectionStatus.CANCELLED)
                 task.finished_at = timezone.now()

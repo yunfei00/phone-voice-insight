@@ -250,6 +250,16 @@ export const getCollectionTask = async (taskId: number): Promise<CollectionTask>
 export const runCollectionTask = async (taskId: number): Promise<CollectionTaskRunResponse> =>
   (await apiClient.post<CollectionTaskRunResponse>(`/collection-tasks/${taskId}/run/`)).data
 
+export const controlCollectionTask = async (id: number, action: 'pause' | 'resume') =>
+  (await apiClient.post(`/collection-tasks/${id}/${action}/`)).data
+
+export const createHistoricalBackfill = async (payload: {
+  history_task_id: number
+  scope: 'failed' | 'discrepancy' | 'selected'
+  thread_ids?: string[]
+  limit: number
+}) => (await apiClient.post<CollectionTask>('/collection-tasks/historical-backfill/', payload)).data
+
 export const getCollectionSchedules = async (): Promise<PaginatedResponse<CollectionSchedule>> =>
   (
     await apiClient.get<PaginatedResponse<CollectionSchedule>>('/collection-schedules/', {

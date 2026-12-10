@@ -48,7 +48,7 @@ class DiscoveryStatus(models.TextChoices):
 
 
 ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
-    CollectionStatus.PENDING: {CollectionStatus.RUNNING, CollectionStatus.CANCELLED},
+    CollectionStatus.PENDING: {CollectionStatus.RUNNING, CollectionStatus.CANCELLED, CollectionStatus.PAUSED},
     CollectionStatus.RUNNING: {
         CollectionStatus.PAUSED,
         CollectionStatus.SUCCESS,
@@ -56,7 +56,12 @@ ALLOWED_STATUS_TRANSITIONS: dict[str, set[str]] = {
         CollectionStatus.CANCELLED,
         CollectionStatus.STOPPING,
     },
-    CollectionStatus.PAUSED: {CollectionStatus.RUNNING, CollectionStatus.CANCELLED, CollectionStatus.STOPPING},
+    CollectionStatus.PAUSED: {
+        CollectionStatus.PENDING,
+        CollectionStatus.RUNNING,
+        CollectionStatus.CANCELLED,
+        CollectionStatus.STOPPING,
+    },
     CollectionStatus.STOPPING: {CollectionStatus.CANCELLED},
     CollectionStatus.SUCCESS: {CollectionStatus.PENDING},
     CollectionStatus.FAILED: {CollectionStatus.PENDING, CollectionStatus.RUNNING},

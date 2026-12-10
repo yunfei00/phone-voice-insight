@@ -32,6 +32,7 @@ from apps.collection.services.orchestration import (
     mark_task_waiting,
     recover_stale_stopping_tasks,
     release_source_lease,
+    shared_collection_allowed,
 )
 from apps.sources.models import DataSource, TargetValidationStatus
 
@@ -145,7 +146,20 @@ def run_collection_task(_self: Task, task_id: int, dispatch_token: str | None = 
             try:
                 from apps.reviews.tasks import run_automatic_voice_pipeline
 
-                run_automatic_voice_pipeline.delay(task.source_target.product_id, source_id)
+                product_id = task.source_target.product_id
+                if product_id is not None:
+                    run_automatic_voice_pipeline.delay(product_id, source_id)
+                else:
+                    from apps.reviews.models import ReviewRecord
+
+                    product_ids = (
+                        ReviewRecord.objects.filter(source_target_id=task.source_target_id)
+                        .order_by()
+                        .values_list("product_id", flat=True)
+                        .distinct()
+                    )
+                    for matched_product_id in product_ids:
+                        run_automatic_voice_pipeline.delay(matched_product_id, source_id)
             except Exception:
                 logger.exception("automatic_pipeline_dispatch_failed collection_task_id=%s", task_id)
         dispatch_next_source_task(source_id, force=True)
@@ -157,6 +171,8 @@ def run_scheduled_collection(schedule_id: int) -> dict[str, Any]:
     schedule = CollectionSchedule.objects.select_related("source_target").get(pk=schedule_id)
     if not schedule.enabled or not schedule.source_target.is_active:
         return {"status": "skipped", "reason": "schedule_disabled"}
+    if not shared_collection_allowed(schedule.source_target):
+        return {"status": "skipped", "reason": "authorization_required"}
     if (
         schedule.source_target.source.code == "HONOR_CLUB"
         and schedule.source_target.validation_status != TargetValidationStatus.VALID
@@ -213,8 +229,32 @@ def reconcile_collection_tasks() -> dict[str, int]:
 
     for product_id in product_ids:
         with transaction.atomic():
-            Product.objects.select_for_update().get(pk=product_id)
+            if product_id is not None:
+                Product.objects.select_for_update().get(pk=product_id)
             recovered += recover_stale_stopping_tasks(product_id)
+
+    paused = CollectionTask.objects.filter(
+        status=CollectionStatus.PAUSED, execution_token__isnull=False, updated_at__lt=now - timedelta(minutes=15)
+    )
+    for candidate in paused:
+        with transaction.atomic():
+            task = CollectionTask.objects.select_for_update().get(pk=candidate.pk)
+            if task.status != CollectionStatus.PAUSED or task.execution_token is None:
+                continue
+            lease = (
+                CollectionSourceLease.objects.select_for_update().filter(source_id=task.source_target.source_id).first()
+            )
+            if lease and lease.owner_task_id == task.pk and lease.expires_at and lease.expires_at > timezone.now():
+                continue
+            release_source_lease(task.pk, task.execution_token)
+            task.runs.filter(status=CollectionStatus.RUNNING).update(
+                status=CollectionStatus.PAUSED, finished_at=timezone.now(), checkpoint_json=task.last_checkpoint
+            )
+            task.execution_token = None
+            task.heartbeat_at = None
+            task.waiting_reason = "Worker 失联后已确认暂停"
+            task.save(update_fields=("execution_token", "heartbeat_at", "waiting_reason", "updated_at"))
+            recovered += 1
 
     stale = (
         CollectionTask.objects.filter(status=CollectionStatus.RUNNING)

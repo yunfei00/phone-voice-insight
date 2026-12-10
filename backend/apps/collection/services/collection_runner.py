@@ -78,12 +78,20 @@ def _int_config(config: dict[str, Any], name: str, default: int, maximum: int) -
 
 
 def _build_collector_target(source_target: SourceTarget, *, target_url: str | None = None) -> CollectorTarget:
+    if source_target.product is None:
+        return CollectorTarget(
+            source_code=source_target.source.code,
+            product_code="",
+            target_url=target_url or source_target.target_url,
+            external_id=source_target.external_id,
+            config=dict(source_target.config_json),
+        )
     aliases = list(ProductAlias.objects.filter(product=source_target.product).values_list("alias", flat=True))
     if source_target.product.name not in aliases:
         aliases.append(source_target.product.name)
     config = dict(source_target.config_json)
     config["product_aliases"] = aliases
-    sibling_products = source_target.product.brand.products.exclude(pk=source_target.product_id).prefetch_related(
+    sibling_products = source_target.product.brand.products.exclude(pk=source_target.product.pk).prefetch_related(
         "aliases"
     )
     excluded_aliases: list[str] = []
@@ -108,12 +116,9 @@ def _start_run(task_id: int, dispatch_token: UUID) -> tuple[CollectionTask, Coll
         from apps.sources.models import DataSource
 
         DataSource.objects.select_for_update().get(pk=candidate.source_target.source_id)
-        Product.objects.select_for_update().get(pk=candidate.source_target.product_id)
-        task = (
-            CollectionTask.objects.select_for_update()
-            .select_related("source_target__source", "source_target__product")
-            .get(pk=task_id)
-        )
+        if candidate.source_target.product_id is not None:
+            Product.objects.select_for_update().get(pk=candidate.source_target.product_id)
+        task = CollectionTask.objects.select_for_update().select_related("source_target__source").get(pk=task_id)
         if task.status in (CollectionStatus.STOPPING, CollectionStatus.CANCELLED):
             raise CollectionStopRequested()
         if task.status != CollectionStatus.PENDING or task.dispatch_token != dispatch_token:
@@ -267,8 +272,7 @@ def _finish_success(
         run = CollectionRun.objects.select_for_update().get(pk=run_id)
         if run.execution_token is None or task.execution_token != run.execution_token:
             raise StaleCollectionExecution(f"任务 #{task_id} 的旧执行实例已失效")
-        if task.status == CollectionStatus.STOPPING:
-            raise CollectionStopRequested()
+        _check_control_state(task.status)
         task.transition_to(CollectionStatus.SUCCESS)
         task.finished_at = finished_at
         task.completion_verified = verified
@@ -337,8 +341,7 @@ def _finish_continuation(task_id: int, run_id: int) -> None:
         run = CollectionRun.objects.select_for_update().get(pk=run_id)
         if run.execution_token is None or task.execution_token != run.execution_token:
             raise StaleCollectionExecution(f"任务 #{task_id} 的旧执行实例已失效")
-        if task.status == CollectionStatus.STOPPING:
-            raise CollectionStopRequested()
+        _check_control_state(task.status)
         task.transition_to(CollectionStatus.SUCCESS)
         task.transition_to(CollectionStatus.PENDING)
         execution_token = task.execution_token
@@ -356,11 +359,41 @@ class CollectionStopRequested(Exception):
     """Cooperative cancellation; never treat a user stop as a collection failure."""
 
 
-def check_collection_stop(task_id: int) -> None:
-    if CollectionTask.objects.filter(
-        pk=task_id, status__in=(CollectionStatus.STOPPING, CollectionStatus.CANCELLED)
-    ).exists():
+class CollectionPauseRequested(Exception):
+    """Stop at a persisted page boundary without discarding the task."""
+
+
+def _check_control_state(status: str) -> None:
+    if status in (CollectionStatus.STOPPING, CollectionStatus.CANCELLED):
         raise CollectionStopRequested()
+    if status == CollectionStatus.PAUSED:
+        raise CollectionPauseRequested("用户暂停采集")
+
+
+def check_collection_stop(task_id: int) -> None:
+    _check_control_state(CollectionTask.objects.values_list("status", flat=True).get(pk=task_id))
+
+
+def _finish_paused(task_id: int, run_id: int, reason: str) -> None:
+    with transaction.atomic():
+        task = CollectionTask.objects.select_for_update().get(pk=task_id)
+        run = CollectionRun.objects.select_for_update().get(pk=run_id)
+        token = run.execution_token
+        if token is None or task.execution_token != token:
+            raise StaleCollectionExecution("暂停请求对应的执行实例已失效")
+        if task.status == CollectionStatus.STOPPING:
+            _finish_stopped(task_id, run_id)
+            return
+        task.status = CollectionStatus.PAUSED
+        task.execution_token = None
+        task.heartbeat_at = None
+        task.waiting_reason = reason
+        task.save(update_fields=("status", "execution_token", "heartbeat_at", "waiting_reason", "updated_at"))
+        run.status = CollectionStatus.PAUSED
+        run.finished_at = timezone.now()
+        run.checkpoint_json = task.last_checkpoint
+        run.save(update_fields=("status", "finished_at", "checkpoint_json"))
+        release_source_lease(task_id, token)
 
 
 def _finish_stopped(task_id: int, run_id: int) -> None:
@@ -495,7 +528,7 @@ def _collect_jd_pages(
                 if result.inserted:
                     inserted += 1
                     type_counts[normalized.record_type] += 1
-                    if len(samples) < 10:
+                    if result.review is not None and len(samples) < 10:
                         samples.append(_sample_review(normalized, result.review.id))
                 else:
                     skipped += 1
@@ -555,6 +588,14 @@ def run_collection(
         return CollectionSummary(0, 0, 0, 0, {}, [], completed=False)
     source_target = task.source_target
     try:
+        from django.conf import settings
+
+        from apps.collection.services.orchestration import shared_collection_allowed
+
+        if not shared_collection_allowed(source_target) or (
+            task.last_checkpoint.get("historical_backfill") and not settings.HONOR_SHARED_COLLECTION_AUTHORIZED
+        ):
+            raise CollectorError("共享版块尚未取得自动化采集授权", code="AUTHORIZATION_REQUIRED")
         collector = get_collector(source_target.source.code)
     except Exception as exc:
         message = f"{exc.code}: {exc}" if isinstance(exc, CollectorError) else f"COLLECTION_ERROR: {exc}"
@@ -579,6 +620,9 @@ def run_collection(
             check_collection_stop(task.id)
             _finish_success(task.id, run.id)
             return summary
+        except CollectionPauseRequested as exc:
+            _finish_paused(task.id, run.id, str(exc))
+            return CollectionSummary(0, 0, 0, 0, {}, [], completed=False)
         except CollectionStopRequested:
             _finish_stopped(task.id, run.id)
             return CollectionSummary(0, 0, 0, 0, {}, [], completed=False)
@@ -588,7 +632,7 @@ def run_collection(
             _finish_failed(task.id, run.id, message)
             raise
 
-    if task.task_type == CollectionTaskType.FULL:
+    if task.task_type == CollectionTaskType.FULL or source_target.product_id is None:
         try:
             check_collection_stop(task.id)
             chunk = run_honor_full_chunk(
@@ -639,7 +683,9 @@ def run_collection(
             if chunk.continuation_required:
                 _finish_continuation(task.id, run.id)
             elif chunk.verified:
-                _finish_success(task.id, run.id, verified=True, report=chunk.report)
+                _finish_success(
+                    task.id, run.id, verified=not chunk.checkpoint.get("historical_backfill"), report=chunk.report
+                )
             else:
                 unresolved = ", ".join(chunk.report.get("unresolved_thread_ids", [])[:20])
                 _finish_failed(task.id, run.id, f"FULL_VERIFICATION_FAILED: unresolved={unresolved}")
@@ -658,6 +704,9 @@ def run_collection(
                 completion_verified=chunk.verified,
                 verification_report=chunk.report,
             )
+        except CollectionPauseRequested as exc:
+            _finish_paused(task.id, run.id, str(exc))
+            return CollectionSummary(0, 0, 0, 0, {}, [], completed=False)
         except CollectionStopRequested:
             _finish_stopped(task.id, run.id)
             return CollectionSummary(0, 0, 0, 0, {}, [], completed=False)
@@ -882,7 +931,7 @@ def run_collection(
                             if normalized.record_type == "THREAD":
                                 new_threads += 1
                             type_counts[normalized.record_type] += 1
-                            if len(samples) < 10:
+                            if result.review is not None and len(samples) < 10:
                                 samples.append(
                                     {
                                         "id": result.review.id,

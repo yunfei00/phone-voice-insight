@@ -77,10 +77,10 @@ export interface Product {
 
 export interface SourceTarget {
   id: number
-  product: number
+  product: number | null
   product_name: string
   name: string
-  target_type: 'PRODUCT' | 'COMMUNITY'
+  target_type: 'PRODUCT' | 'COMMUNITY' | 'TOPIC' | 'PRODUCT_FORUM' | 'FEEDBACK_FORUM'
   target_url: string
   external_id: string
   is_active: boolean
@@ -730,6 +730,7 @@ export interface StructuredBatch extends AnalysisBatch {
 export interface DashboardFilters {
   product_id?: number
   source_id?: number
+  source_target_id?: number
   start_date?: string
   end_date?: string
 }

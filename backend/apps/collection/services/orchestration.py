@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 from datetime import timedelta
+from urllib.parse import urlparse
 from uuid import UUID
 
+from collectors.honor_club.client import FORUM_PATH_PATTERN
+from django.conf import settings
 from django.db import transaction
+from django.db.models import QuerySet
 from django.utils import timezone
 
 from apps.collection.models import (
@@ -49,7 +53,7 @@ class StaleCollectionExecution(RuntimeError):
     """A superseded worker tried to persist progress for an old execution generation."""
 
 
-def recover_stale_stopping_tasks(product_id: int) -> int:
+def recover_stale_stopping_tasks(product_id: int | None) -> int:
     """Recover abandoned STOPPING tasks after the source lease and grace period expire.
 
     Call under the product row lock, before task admission. Never reclaim a live lease.
@@ -57,10 +61,13 @@ def recover_stale_stopping_tasks(product_id: int) -> int:
     now = timezone.now()
     recovered = 0
     stale = CollectionTask.objects.select_for_update().filter(
-        source_target__product_id=product_id,
         status=CollectionStatus.STOPPING,
         updated_at__lt=now - LEASE_TTL,
     )
+    if product_id is None:
+        stale = stale.filter(source_target__product__isnull=True)
+    else:
+        stale = stale.filter(source_target__product_id=product_id)
     for task in stale:
         lease = CollectionSourceLease.objects.filter(source_id=task.source_target.source_id).first()
         if lease and lease.owner_task_id == task.id and lease.expires_at and lease.expires_at > now:
@@ -99,15 +106,12 @@ def create_collection_task(
     # Every admission path locks in the same source -> product -> target order.
     # This serializes competing submissions without deadlocking source dispatch.
     DataSource.objects.select_for_update().get(pk=source_target.source_id)
-    Product.objects.select_for_update().get(pk=source_target.product_id)
-    recover_stale_stopping_tasks(source_target.product_id)
+    if source_target.product_id is not None:
+        Product.objects.select_for_update().get(pk=source_target.product_id)
+        recover_stale_stopping_tasks(source_target.product_id)
     state, _ = CollectionTargetState.objects.get_or_create(source_target=source_target)
     state = CollectionTargetState.objects.select_for_update().get(pk=state.pk)
-    active = (
-        CollectionTask.objects.filter(source_target__product_id=source_target.product_id, status__in=ACTIVE_STATUSES)
-        .order_by("created_at", "id")
-        .first()
-    )
+    active = _active_scope(source_target).order_by("created_at", "id").first()
     if active is not None:
         raise CollectionAlreadyActive(active.id)
     task = CollectionTask.objects.create(
@@ -128,23 +132,37 @@ def create_collection_task(
 @transaction.atomic
 def claim_existing_task(task: CollectionTask) -> CollectionTargetState:
     DataSource.objects.select_for_update().get(pk=task.source_target.source_id)
-    Product.objects.select_for_update().get(pk=task.source_target.product_id)
+    if task.source_target.product_id is not None:
+        Product.objects.select_for_update().get(pk=task.source_target.product_id)
     state, _ = CollectionTargetState.objects.get_or_create(source_target=task.source_target)
     state = CollectionTargetState.objects.select_for_update().get(pk=state.pk)
-    active = (
-        CollectionTask.objects.filter(
-            source_target__product_id=task.source_target.product_id, status__in=ACTIVE_STATUSES
-        )
-        .exclude(pk=task.pk)
-        .order_by("created_at", "id")
-        .first()
-    )
+    active = _active_scope(task.source_target).exclude(pk=task.pk).order_by("created_at", "id").first()
     if active is not None:
         raise CollectionAlreadyActive(active.id)
     state.active_task = task
     state.status = CollectionTargetStatus.WAITING
     state.save(update_fields=("active_task", "status", "updated_at"))
     return state
+
+
+def _active_scope(target: SourceTarget) -> QuerySet[CollectionTask]:
+    tasks = CollectionTask.objects.filter(status__in=ACTIVE_STATUSES)
+    if target.product_id is None:
+        return tasks.filter(source_target_id=target.pk)
+    return tasks.filter(source_target__product_id=target.product_id)
+
+
+def shared_collection_allowed(target: SourceTarget) -> bool:
+    if target.source.code == "HONOR_CLUB" and FORUM_PATH_PATTERN.fullmatch(urlparse(target.target_url).path):
+        return (
+            target.product_id is None
+            and settings.HONOR_SHARED_COLLECTION_AUTHORIZED
+            and target.is_active
+            and target.source.is_active
+        )
+    return target.product_id is not None or (
+        settings.HONOR_SHARED_COLLECTION_AUTHORIZED and target.is_active and target.source.is_active
+    )
 
 
 @transaction.atomic
@@ -204,14 +222,15 @@ def release_target(task: CollectionTask, *, success: bool, verified: bool = Fals
     if state.active_task_id == task.id:
         state.active_task = None
     now = timezone.now()
-    if task.task_type == CollectionTaskType.FULL:
+    backfill = bool(task.last_checkpoint.get("historical_backfill"))
+    if task.task_type == CollectionTaskType.FULL and not backfill:
         state.last_full_task = task
         if verified:
             state.full_verified = True
             state.full_verified_at = now
             state.last_discovered_thread_count = int(task.verification_report.get("discovered_threads", 0))
             state.last_verified_thread_count = int(task.verification_report.get("thread_details_success", 0))
-    else:
+    elif not backfill:
         state.last_incremental_task = task
     if success:
         state.last_success_at = now
@@ -221,7 +240,7 @@ def release_target(task: CollectionTask, *, success: bool, verified: bool = Fals
         state.last_failure_at = now
         state.status = CollectionTargetStatus.DEGRADED
         state.last_error = error
-        if task.task_type == CollectionTaskType.FULL:
+        if task.task_type == CollectionTaskType.FULL and not backfill:
             state.full_verified = False
             state.full_verified_at = None
     state.save()

@@ -80,6 +80,13 @@ def filtered_reviews(params: Mapping[str, Any]) -> QuerySet[ReviewRecord]:
         queryset = queryset.filter(product_id=product_id)
     if source_id := _integer(params, "source_id"):
         queryset = queryset.filter(source_id=source_id)
+    if entry_id := _integer(params, "source_target_id"):
+        from django.db.models import Exists, OuterRef
+
+        from apps.reviews.models import ReviewDiscovery
+
+        links = ReviewDiscovery.objects.filter(review_id=OuterRef("pk"), source_target_id=entry_id)
+        queryset = queryset.filter(Q(source_target_id=entry_id) | Exists(links))
     return queryset
 
 

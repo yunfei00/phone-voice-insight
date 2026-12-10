@@ -95,6 +95,8 @@ def _public_addresses(hostname: str) -> list[str]:
 
 
 def _identity_matches(target: SourceTarget, identity: str) -> bool:
+    if target.product is None:
+        return False
     actual = normalize_match_text(identity).replace("#", "")
     aliases = [target.product.name, *(alias.alias for alias in target.product.aliases.all())]
     expected = {normalize_match_text(alias).replace("#", "") for alias in aliases if alias.strip()}
@@ -128,6 +130,10 @@ def _persist(target: SourceTarget, result: TargetValidationResult) -> TargetVali
 
 def validate_source_target(target: SourceTarget) -> TargetValidationResult:
     report: dict[str, object] = {"url": target.target_url, "source": target.source.code}
+    if target.product is None and not settings.HONOR_SHARED_COLLECTION_AUTHORIZED:
+        return _persist(
+            target, TargetValidationResult(False, "AUTHORIZATION_REQUIRED", "共享版块尚未取得采集授权", report)
+        )
     if target.source.code == "HONOR_CLUB":
         report["network_diagnostics"] = diagnose_dns("club.honor.com")
     try:
@@ -138,6 +144,21 @@ def validate_source_target(target: SourceTarget) -> TargetValidationResult:
             raise CollectorError(error, code="INVALID_URL")
         parsed = urlparse(target.target_url)
         match = _TOPIC_ID.search(parsed.path)
+        if target.product is None:
+            from collectors.honor_club.client import FORUM_PATH_PATTERN
+            from collectors.honor_club.parser import parse_forum_page
+
+            forum = FORUM_PATH_PATTERN.fullmatch(parsed.path)
+            if not forum:
+                raise CollectorError("共享入口必须是已支持的版块", code="INVALID_FORUM_URL")
+            report["resolved_addresses"] = _public_addresses(parsed.hostname or "")
+            url = target.target_url if parsed.query else target.target_url + "?filter=dateline"
+            response = HonorClubClient(timeout_seconds=12).get_html(url, request_interval_seconds=3)
+            records = parse_forum_page(response.text, forum_id=int(forum.group(1)))
+            if not records:
+                raise CollectorError("未解析到版块帖子", code="NO_THREADS")
+            report.update({"forum_id": int(forum.group(1)), "parsed_thread_count": len(records)})
+            return _persist(target, TargetValidationResult(True, "", "共享入口验证通过", report))
         if not match:
             raise CollectorError("采集入口必须是荣耀俱乐部话题列表页", code="INVALID_TOPIC_URL")
         report["resolved_addresses"] = _public_addresses(parsed.hostname or "")
