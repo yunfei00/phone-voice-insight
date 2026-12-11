@@ -357,6 +357,8 @@ function staleTask(target: CollectionTargetState): boolean {
 }
 
 const checkpointLabels: Record<string, string> = {
+  fast_skipped_threads: '直接跳过的完整旧帖数',
+  reused_existing: '复用已有完整记录',
   next_topic_page: '下一列表页',
   next_reply_page: '下一回复页',
   current_thread_id: '当前帖子编号',
@@ -447,7 +449,7 @@ function formatReport(value: unknown): string {
 function taskProgress(target: CollectionTargetState): string {
   const task = activeTask(target)
   if (!task) return target.active_task ? '正在读取任务进度…' : '无运行任务'
-  if (task.status === 'PENDING') return `等待中 · ${task.waiting_reason || '等待来源调度'}`
+  if (task.status === 'PENDING' && !task.progress?.total_pages) return `等待中 · ${task.waiting_reason || '等待来源调度'}`
   const checkpoint = task.last_checkpoint || {}
   const location = Object.entries(checkpoint)
     .filter(
@@ -474,6 +476,10 @@ function collectionPhase(task: CollectionTask): string {
 }
 
 function discoveryProgress(task: CollectionTask): string {
+  const progress = task.progress
+  if (progress?.total_threads && progress.phase !== 'discovery') {
+    return `已处理帖子 ${progress.processed_threads} / ${progress.total_threads} · 直接跳过旧帖 ${progress.reused_threads} · 待重试/失败 ${progress.failed_threads}`
+  }
   const checkpoint = task.last_checkpoint || {}
   const scanned = Number(checkpoint.scanned_topic_pages || 0)
   const expected = Number(checkpoint.expected_topic_pages || 0)
@@ -738,6 +744,15 @@ onUnmounted(stopPolling)
         />
         <template v-if="state">
           <p>{{ baselineText(state) }} · {{ currentStatus(state) }}</p>
+          <div v-if="state.active_task && activeTask(state)" class="live-progress">
+            <strong>{{ collectionPhase(activeTask(state)!) }}</strong>
+            <el-progress
+              :percentage="activeTask(state)?.progress?.percentage ?? 0"
+              :indeterminate="activeTask(state)?.progress?.percentage == null"
+              :show-text="activeTask(state)?.progress?.percentage != null"
+            />
+            <small>总体估算进度 · {{ discoveryProgress(activeTask(state)!) }}</small>
+          </div>
           <p v-if="state.active_task">{{ taskProgress(state) }}</p>
           <p v-if="state.last_error">{{ state.last_error }}</p>
           <p v-if="activeTask(state)?.waiting_reason">{{ activeTask(state)?.waiting_reason }}</p>
@@ -945,6 +960,13 @@ onUnmounted(stopPolling)
               <strong>{{ collectionPhase(activeTask(target)!) }}</strong> ·
               {{ discoveryProgress(activeTask(target)!) }}
             </p>
+            <el-progress
+              v-if="activeTask(target)"
+              :percentage="activeTask(target)?.progress?.percentage ?? 0"
+              :indeterminate="activeTask(target)?.progress?.percentage == null"
+              :show-text="activeTask(target)?.progress?.percentage != null"
+            />
+            <small v-if="activeTask(target)">总体估算进度</small>
             <p>{{ taskProgress(target) }}</p>
             <p v-if="activeTask(target)?.waiting_reason">
               {{ activeTask(target)?.waiting_reason }}
@@ -1225,6 +1247,13 @@ onUnmounted(stopPolling)
         <el-descriptions-item label="执行阶段">{{
           collectionPhase(selectedTask)
         }}</el-descriptions-item>
+        <el-descriptions-item label="总体估算进度">
+          <el-progress
+            :percentage="selectedTask.progress?.percentage ?? 0"
+            :show-text="selectedTask.progress?.percentage != null"
+          />
+          <span v-if="selectedTask.progress?.percentage == null">总量尚未确定</span>
+        </el-descriptions-item>
         <el-descriptions-item label="发现进度">{{
           discoveryProgress(selectedTask)
         }}</el-descriptions-item>
