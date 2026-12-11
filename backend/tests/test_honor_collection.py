@@ -134,7 +134,13 @@ def test_runner_persists_checkpoint_and_deduplicates_second_run(
 
     assert first.inserted_records == 2
     assert task.status == CollectionStatus.SUCCESS
-    assert task.last_checkpoint == {"topic_page": 1, "thread_index": 1, "last_thread_id": "10001"}
+    assert task.last_checkpoint["topic_page"] == 1
+    assert task.last_checkpoint["thread_index"] == 1
+    assert task.last_checkpoint["last_thread_id"] == "10001"
+    assert task.last_checkpoint["phase"] == "incremental"
+    assert task.last_checkpoint["incremental_total_pages"] == 1
+    assert task.last_checkpoint["incremental_thread_limit"] == 1
+    assert task.last_checkpoint["incremental_processed_threads"] == 1
     assert ReviewRecord.objects.count() == 2
 
     task.transition_to(CollectionStatus.PENDING)
