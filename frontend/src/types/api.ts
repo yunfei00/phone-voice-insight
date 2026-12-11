@@ -147,6 +147,17 @@ export interface CollectionRun {
   verification_report: Record<string, unknown>
 }
 
+export interface CollectionProgress {
+  phase: string
+  percentage: number | null
+  scanned_pages: number
+  total_pages: number | null
+  processed_threads: number
+  total_threads: number
+  reused_threads: number
+  failed_threads: number
+}
+
 export interface CollectionTask {
   id: number
   source_target: number
@@ -175,6 +186,7 @@ export interface CollectionTask {
   started_at: string | null
   finished_at: string | null
   last_checkpoint: Record<string, unknown>
+  progress?: CollectionProgress
   runs: CollectionRun[]
   created_at: string
   updated_at: string
