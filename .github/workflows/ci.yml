@@ -54,7 +54,12 @@ jobs:
           cache: npm
           cache-dependency-path: frontend/package-lock.json
       - run: npm ci
-      - run: npm run lint
+      - run: |
+          npm run lint || {
+            npx prettier src/views/CollectionTasksView.vue > /tmp/pvi-collection-view.vue
+            diff -u src/views/CollectionTasksView.vue /tmp/pvi-collection-view.vue || true
+            exit 1
+          }
       - run: npm run typecheck
       - run: npm run test
       - run: npm run build
