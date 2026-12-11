@@ -32,6 +32,13 @@ import type {
   SourceTarget,
 } from '@/types/api'
 
+import {
+  checkpointProgress,
+  collectionReportText,
+  collectionStatusLabels,
+  collectionTypeLabels,
+} from '@/utils/collectionDisplay'
+
 const auth = useAuthStore()
 const targets = ref<CollectionTargetState[]>([])
 const products = ref<Product[]>([])
@@ -360,15 +367,7 @@ function taskProgress(target: CollectionTargetState): string {
   const task = activeTask(target)
   if (!task) return target.active_task ? '正在读取任务进度…' : '无运行任务'
   if (task.status === 'PENDING') return `等待中 · ${task.waiting_reason || '等待来源调度'}`
-  const checkpoint = task.last_checkpoint || {}
-  const location = Object.entries(checkpoint)
-    .filter(
-      ([key, value]) =>
-        /page|thread|cursor/i.test(key) && ['string', 'number'].includes(typeof value),
-    )
-    .slice(0, 3)
-    .map(([key, value]) => `${key}: ${value}`)
-    .join(' · ')
+  const location = checkpointProgress(task.last_checkpoint || {})
   return `任务 #${task.id} · 新增 ${task.new_records} · 重复 ${task.duplicate_records} · 失败 ${task.failure_count}${location ? ' · ' + location : ''}`
 }
 
@@ -1066,10 +1065,14 @@ onUnmounted(stopPolling)
             triggerLabels[row.trigger_type]
           }}</template>
         </el-table-column>
-        <el-table-column prop="task_type" label="类型" width="110" />
+        <el-table-column label="类型" width="110">
+          <template #default="{ row }: { row: CollectionTask }">{{
+            collectionTypeLabels[row.task_type]
+          }}</template>
+        </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }: { row: CollectionTask }">
-            <el-tag :type="statusType[row.status]">{{ row.status }}</el-tag>
+            <el-tag :type="statusType[row.status]">{{ collectionStatusLabels[row.status] }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="开始" min-width="135">
@@ -1128,8 +1131,8 @@ onUnmounted(stopPolling)
         </el-descriptions-item>
         <el-descriptions-item label="任务">#{{ selectedTask.id }}</el-descriptions-item>
         <el-descriptions-item label="触发 / 类型 / 状态">
-          {{ triggerLabels[selectedTask.trigger_type] }} / {{ selectedTask.task_type }} /
-          {{ selectedTask.status }}
+          {{ triggerLabels[selectedTask.trigger_type] }} / {{ collectionTypeLabels[selectedTask.task_type] }} /
+          {{ collectionStatusLabels[selectedTask.status] }}
         </el-descriptions-item>
         <el-descriptions-item label="执行阶段">{{
           collectionPhase(selectedTask)
@@ -1186,10 +1189,10 @@ onUnmounted(stopPolling)
           <span v-else>无</span>
         </el-descriptions-item>
         <el-descriptions-item label="完整性报告">
-          <pre>{{ JSON.stringify(selectedTask.verification_report, null, 2) }}</pre>
+          <pre>{{ collectionReportText(selectedTask.verification_report || {}) }}</pre>
         </el-descriptions-item>
-        <el-descriptions-item label="Checkpoint">
-          <pre>{{ JSON.stringify(selectedTask.last_checkpoint, null, 2) }}</pre>
+        <el-descriptions-item label="断点续采位置">
+          <pre>{{ collectionReportText(selectedTask.last_checkpoint || {}) }}</pre>
         </el-descriptions-item>
         <el-descriptions-item label="错误">{{
           selectedTask.error_message || '—'
