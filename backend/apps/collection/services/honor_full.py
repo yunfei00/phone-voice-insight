@@ -23,7 +23,7 @@ from django.utils.dateparse import parse_date
 from apps.collection.models import CollectionDiscoveredThread, CollectionTask, DiscoveryStatus
 from apps.collection.services.orchestration import refresh_source_lease
 from apps.collection.services.review_persistence import persist_review
-from apps.reviews.models import ReviewRecord
+from apps.reviews.models import PendingHonorReview, ReviewDiscovery, ReviewRecord
 from apps.reviews.services.thread_tree import parse_human_count
 from apps.sources.models import SourceTarget
 
@@ -154,6 +154,67 @@ def _collect_one_thread(
     return inserted, duplicates, reply_pages, product_match, item.next_reply_page > pages
 
 
+def _reuse_complete_thread(task: CollectionTask, source_target: SourceTarget, item: CollectionDiscoveredThread) -> bool:
+    """Reuse only a previously completed thread with an exact, unchanged reply count."""
+    if task.last_checkpoint.get("historical_backfill") or source_target.config_json.get("refresh_existing_threads"):
+        return False
+    if item.next_reply_page != 1 or item.attempts:
+        return False
+    raw_count = str(item.listing_data.get("reply_count", "")).strip().replace(",", "")
+    if len(raw_count) > 9 or not raw_count.isascii() or not raw_count.isdecimal():
+        return False
+    listed = int(raw_count)
+    previous = CollectionDiscoveredThread.objects.filter(
+        task__source_target__source_id=source_target.source_id,
+        thread_id=item.thread_id,
+        status=DiscoveryStatus.SUCCESS,
+        expected_reply_pages__gt=0,
+    ).exclude(task=task)
+    if source_target.product_id is not None:
+        previous = previous.filter(task__source_target=source_target)
+    prior = previous.order_by("-updated_at", "-id").first()
+    if (
+        prior is None
+        or prior.next_reply_page <= prior.expected_reply_pages
+        or prior.source_reported_reply_count != listed
+        or prior.collected_reply_count != listed
+    ):
+        return False
+    records = ReviewRecord.objects.filter(source_id=source_target.source_id)
+    if source_target.product_id is not None:
+        records = records.filter(product_id=source_target.product_id)
+    main = records.filter(record_type="THREAD", external_id=f"thread:{item.thread_id}").first()
+    if main is None:
+        return False
+    replies = records.filter(record_type__in=("REPLY", "OFFICIAL_REPLY"), raw_data__thread_id=item.thread_id)
+    if replies.count() != listed:
+        return False
+    if PendingHonorReview.objects.filter(
+        source_id=source_target.source_id, payload__raw_data__thread_id=item.thread_id
+    ).exists():
+        return False
+    # Preserve the original owner while recording this additional discovery.
+    evidence = {
+        key: item.listing_data[key]
+        for key in ("forum_id", "forum_category", "forum_category_id", "topic_tags", "topic_name")
+        if key in item.listing_data
+    }
+    ids = list(replies.exclude(source_target=source_target).values_list("id", flat=True))
+    if main.source_target_id != source_target.id:
+        ids.append(main.pk)
+    discoveries = [
+        ReviewDiscovery(review_id=review_id, source_target=source_target, listing_evidence=evidence)
+        for review_id in ids
+    ]
+    ReviewDiscovery.objects.bulk_create(discoveries, ignore_conflicts=True)
+    item.expected_reply_pages = prior.expected_reply_pages
+    item.next_reply_page = prior.expected_reply_pages + 1
+    item.source_reported_reply_count = listed
+    item.collected_reply_count = listed
+    item.listing_data = {**item.listing_data, "reused_existing": True}
+    return True
+
+
 def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry_count: int) -> dict[str, Any]:
     discovered = task.discovered_threads.count()
     success = task.discovered_threads.filter(status=DiscoveryStatus.SUCCESS).count()
@@ -211,6 +272,7 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
         "access_blocked_thread_details": blocked,
         "accessible_scope_verified": verified,
         "thread_details_success": success,
+        "fast_skipped_threads": task.discovered_threads.filter(listing_data__reused_existing=True).count(),
         "thread_details_failed": len(failed_items),
         "reply_pages_scanned": reply_pages,
         "source_reported_reply_count": source_replies,
@@ -410,6 +472,7 @@ def run_honor_full_chunk(
         # Finish the first pass before retrying failed threads.
         max_attempts = _config_int(config, "full_thread_max_attempts", 4, 5)
         chunk_size = _config_int(config, "full_chunk_threads", 20, 100)
+        CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(last_checkpoint=checkpoint)
         if phase == "collection":
             candidates_query = task.discovered_threads.filter(status=DiscoveryStatus.PENDING)
         else:
@@ -434,7 +497,29 @@ def run_honor_full_chunk(
             check_collection_stop(task.id)
             checkpoint["current_thread_id"] = item.thread_id
             was_retry = item.status == DiscoveryStatus.FAILED
+            if "known_existing" not in item.listing_data:
+                known = ReviewRecord.objects.filter(
+                    source_id=source_target.source_id,
+                    record_type="THREAD",
+                    external_id=f"thread:{item.thread_id}",
+                ).exists()
+                item.listing_data = {**item.listing_data, "known_existing": known}
+                item.save(update_fields=("listing_data", "updated_at"))
+            CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                last_checkpoint=checkpoint
+            )
             try:
+                with transaction.atomic():
+                    locked = CollectionTask.objects.select_for_update().get(pk=task.pk)
+                    if locked.execution_token != execution_token:
+                        raise StaleCollectionExecution("帖子执行代次已失效")
+                    check_collection_stop(task.id)
+                    if _reuse_complete_thread(task, source_target, item):
+                        item.status = DiscoveryStatus.SUCCESS
+                        item.last_error = ""
+                        item.save()
+                        refresh_source_lease(task.id, execution_token)
+                        continue
                 new_count, duplicate_count, _reply_pages, matched, completed = _collect_one_thread(
                     source_target=source_target,
                     collector=collector,

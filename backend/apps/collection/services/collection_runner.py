@@ -644,13 +644,14 @@ def run_collection(
             check_collection_stop(task.id)
             task.refresh_from_db()
             discovered = task.discovered_threads.count()
-            completed_threads = task.discovered_threads.filter(status__in=("SUCCESS", "SKIPPED")).count()
+            completed_threads = task.discovered_threads.filter(status="SUCCESS")
             task.success_count += chunk.inserted
             task.skipped_count += chunk.duplicates
             task.failure_count += chunk.failed
             task.new_records += chunk.inserted
             task.duplicate_records += chunk.duplicates
-            task.new_threads = task.discovered_threads.filter(status="SUCCESS").count()
+            task.known_threads = completed_threads.filter(listing_data__known_existing=True).count()
+            task.new_threads = completed_threads.count() - task.known_threads
             task.last_checkpoint = chunk.checkpoint
             task.verification_report = chunk.report
             task.completion_verified = chunk.verified
@@ -663,6 +664,7 @@ def run_collection(
                     "new_records",
                     "duplicate_records",
                     "new_threads",
+                    "known_threads",
                     "last_checkpoint",
                     "verification_report",
                     "completion_verified",
@@ -672,7 +674,8 @@ def run_collection(
             run.success_count = chunk.inserted
             run.skipped_count = chunk.duplicates
             run.failure_count = chunk.failed
-            run.new_threads = completed_threads
+            run.new_threads = task.new_threads
+            run.known_threads = task.known_threads
             run.new_records = chunk.inserted
             run.duplicate_records = chunk.duplicates
             run.checkpoint_json = chunk.checkpoint
@@ -697,6 +700,7 @@ def run_collection(
                 record_types={},
                 samples=[],
                 new_threads=task.new_threads,
+                known_threads=task.known_threads,
                 new_records=chunk.inserted,
                 duplicate_records=chunk.duplicates,
                 completed=not chunk.continuation_required,
@@ -738,7 +742,12 @@ def run_collection(
     if not isinstance(previous_counts, dict):
         previous_counts = {}
     reply_count_snapshot: dict[str, int] = {str(k): int(v) for k, v in previous_counts.items() if str(v).isdigit()}
-    checkpoint: dict[str, Any] = {}
+    checkpoint: dict[str, Any] = {
+        "phase": "incremental",
+        "incremental_total_pages": max_pages,
+        "incremental_thread_limit": max_threads,
+        "incremental_processed_threads": 0,
+    }
     if reply_count_snapshot:
         checkpoint["reply_count_snapshot"] = reply_count_snapshot
     start_page = 1
@@ -763,6 +772,7 @@ def run_collection(
             raw_topic = collector.fetch_page(topic_request)
             _request_log(task.id, source_target.source.code, topic_page, "", raw_topic.metadata)
             thread_links = collector.parse_records(raw_topic)
+            checkpoint["incremental_page_threads"] = len(thread_links)
             if not thread_links:
                 checkpoint = {**checkpoint, "topic_page": topic_page, "thread_index": 0, "completed": True}
                 _save_progress(
@@ -788,6 +798,7 @@ def run_collection(
                 if scanned >= max_threads:
                     break
                 scanned += 1
+                checkpoint["incremental_processed_threads"] = scanned
                 try:
                     listing_data = dict(thread_link.payload)
                     thread_id = str(listing_data["thread_id"])

@@ -17,6 +17,7 @@ from django.test import override_settings
 from rest_framework.test import APIClient
 
 from apps.collection.models import CollectionDiscoveredThread, CollectionSourceLease
+from apps.collection.serializers import CollectionTaskSerializer
 from apps.collection.services.collection_runner import run_collection
 from apps.collection.services.orchestration import create_collection_task, shared_collection_allowed
 from apps.collection.services.review_persistence import persist_review
@@ -280,6 +281,10 @@ def test_mock_forum_three_pages_resume_and_rematch(product: Product, monkeypatch
     assert first.continuation_required
     task.refresh_from_db()
     assert task.discovered_threads.get().next_reply_page == 2
+    progress = CollectionTaskSerializer(task).data["progress"]
+    assert progress["percentage"] == 30
+    assert progress["total_threads"] == 1
+    assert progress["processed_threads"] == 0
     monkeypatch.setattr(
         "apps.collection.services.honor_full.shutil.disk_usage",
         lambda _: SimpleNamespace(free=0, used=60 * 1024**3, total=60 * 1024**3),
@@ -313,3 +318,96 @@ def test_mock_forum_three_pages_resume_and_rematch(product: Product, monkeypatch
     call_command("rematch_honor_reviews", stdout=StringIO())
     assert not PendingHonorReview.objects.filter(pk=pending.pk).exists()
     assert ReviewRecord.objects.get(external_id="honor_post:93").product_id == new_model.pk
+
+
+@pytest.mark.django_db
+@override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=True)
+def test_complete_old_thread_skips_network_but_new_reply_is_collected(
+    product: Product, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "apps.collection.services.honor_full.shutil.disk_usage",
+        lambda _: SimpleNamespace(free=20 * 1024**3, used=40 * 1024**3, total=60 * 1024**3),
+    )
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    first = SourceTarget.objects.create(
+        source=source,
+        name="产品版块",
+        target_type="PRODUCT_FORUM",
+        target_url="https://club.honor.com/cn/forum-5268-1.html?filter=dateline",
+    )
+    second = SourceTarget.objects.create(
+        source=source,
+        name="反馈版块",
+        target_type="FEEDBACK_FORUM",
+        target_url="https://club.honor.com/cn/forum-4508-1.html?filter=dateline",
+    )
+    replies = 1
+    requests: Counter[str] = Counter()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requests[path] += 1
+        if "forum-" in path:
+            forum_id = path.split("-")[1]
+            html = f"""
+            <div id="fd_page_top"><a href="forum-{forum_id}-1.html?filter=dateline">1</a></div>
+            <div id="threadlisttableid" summary="forum_{forum_id}">
+            <div id="normalthread_901"><a class="list-tit" href="thread-901-1-1.html">反馈</a>
+            <span class="thd-comment">{replies}</span></div></div>
+            """
+        else:
+            html = """
+            <h1 id="thread_subject">反馈</h1>
+            <div id="post_100"><div class="authi"><em class="fmty">荣耀Power2</em></div>
+            <div id="postmessage_100">信号差</div></div>
+            """
+            for index in range(replies):
+                html += f"""
+                <div id="post_{101 + index}"><div class="authi"><em class="fmty">荣耀Power2</em></div>
+                <div id="postmessage_{101 + index}">回复内容 {index}</div></div>
+                """
+        return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+    def fresh_collector(_: str) -> HonorClubCollector:
+        return HonorClubCollector(HonorClubClient(transport=httpx.MockTransport(serve), sleeper=lambda _: None))
+
+    monkeypatch.setattr("apps.collection.services.collection_runner.get_collector", fresh_collector)
+    thread_path = "/cn/thread-901-1-1.html"
+    initial = create_collection_task(source_target=first, task_type="FULL")
+    assert run_collection(initial.pk).completion_verified
+    assert requests[thread_path] == 1
+    assert ReviewRecord.objects.filter(source_target=first).count() == 2
+    prior = initial.discovered_threads.get()
+    assert prior.status == "SUCCESS"
+    assert prior.source_reported_reply_count == 1
+    assert prior.collected_reply_count == 1
+    assert prior.expected_reply_pages == 1
+    assert prior.next_reply_page == 2
+
+    repeated = create_collection_task(source_target=second, task_type="FULL")
+    assert run_collection(repeated.pk).completion_verified
+    repeated.refresh_from_db()
+    assert requests[thread_path] == 1
+    assert repeated.verification_report["fast_skipped_threads"] == 1
+    assert repeated.new_records == 0
+    assert repeated.new_threads == 0
+    assert repeated.known_threads == 1
+    assert repeated.discovered_threads.get().collected_reply_count == 1
+    assert ReviewDiscovery.objects.filter(source_target=second).count() == 2
+    progress = CollectionTaskSerializer(repeated).data["progress"]
+    assert progress["percentage"] == 100
+    assert progress["processed_threads"] == 1
+    assert progress["reused_threads"] == 1
+
+    replies = 2
+    changed = create_collection_task(source_target=second, task_type="FULL")
+    assert run_collection(changed.pk).completion_verified
+    changed.refresh_from_db()
+    assert requests[thread_path] == 2
+    assert changed.verification_report["fast_skipped_threads"] == 0
+    assert changed.new_records == 1
+    assert changed.new_threads == 0
+    assert changed.known_threads == 1
+    assert ReviewRecord.objects.filter(source=source, external_id="honor_post:102").exists()
+    assert ReviewRecord.objects.get(source=source, external_id="thread:901").product_id == product.pk

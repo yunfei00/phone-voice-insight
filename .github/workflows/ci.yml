@@ -26,7 +26,7 @@ jobs:
         run: uv sync --frozen
       - name: Ruff
         run: |
-          uv run ruff format --check . ../collectors ../ai ../tools
+          uv run ruff format --diff . ../collectors ../ai ../tools
           uv run ruff check . ../collectors ../ai ../tools
       - name: Type check
         run: uv run mypy . ../collectors ../ai ../tools

@@ -1,3 +1,4 @@
+from django.db.models import Count, Q
 from rest_framework import serializers
 
 from apps.collection.models import CollectionRun, CollectionSchedule, CollectionTargetState, CollectionTask
@@ -33,6 +34,7 @@ class CollectionTaskSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="source_target.product.name", read_only=True, default="自动识别")
     target_name = serializers.CharField(source="source_target.name", read_only=True)
     runs = CollectionRunSerializer(many=True, read_only=True)
+    progress = serializers.SerializerMethodField()
 
     class Meta:
         model = CollectionTask
@@ -53,6 +55,7 @@ class CollectionTaskSerializer(serializers.ModelSerializer):
             "started_at",
             "finished_at",
             "last_checkpoint",
+            "progress",
             "success_count",
             "skipped_count",
             "failure_count",
@@ -88,6 +91,52 @@ class CollectionTaskSerializer(serializers.ModelSerializer):
             "completion_verified",
             "verification_report",
         )
+
+    def get_progress(self, obj: CollectionTask) -> dict[str, int | str | None]:
+        checkpoint = obj.last_checkpoint or {}
+        phase = str(checkpoint.get("phase", "pending"))
+        scanned = int(checkpoint.get("scanned_topic_pages", 0))
+        expected = int(checkpoint.get("expected_topic_pages", 0))
+        counts = obj.discovered_threads.aggregate(
+            total=Count("id"),
+            processed=Count("id", filter=Q(status__in=("SUCCESS", "SKIPPED", "BLOCKED_SKIPPED"))),
+            reused=Count("id", filter=Q(listing_data__reused_existing=True)),
+            failed=Count("id", filter=Q(status="FAILED")),
+        )
+        total, processed = counts["total"], counts["processed"]
+        percentage = None
+        if phase == "discovery" and expected:
+            percentage = min(30, round(30 * scanned / expected))
+        elif phase in ("collection", "retry", "verification", "completed"):
+            percentage = min(99, 30 + round(69 * processed / total)) if total else 30
+            if phase == "verification":
+                percentage = 99
+        elif phase == "incremental":
+            expected = int(checkpoint.get("incremental_total_pages", 0))
+            scanned = max(0, int(checkpoint.get("topic_page", 1)) - 1)
+            page_threads = int(checkpoint.get("incremental_page_threads", 0))
+            thread_index = int(checkpoint.get("thread_index", 0))
+            processed = int(checkpoint.get("incremental_processed_threads", 0))
+            total = int(checkpoint.get("incremental_thread_limit", 0))
+            page_fraction = min(1.0, thread_index / page_threads) if page_threads else 0
+            page_progress = (scanned + page_fraction) / expected if expected else 0
+            thread_progress = processed / total if total else 0
+            if obj.status != "SUCCESS" and (expected or total):
+                percentage = min(99, round(100 * max(page_progress, thread_progress)))
+        elif obj.status == "PENDING" and not checkpoint:
+            percentage = 0
+        if obj.status == "SUCCESS":
+            percentage = 100
+        return {
+            "phase": phase,
+            "percentage": percentage,
+            "scanned_pages": scanned,
+            "total_pages": expected or None,
+            "processed_threads": processed,
+            "total_threads": total,
+            "reused_threads": max(counts["reused"], int(checkpoint.get("fast_skipped_threads", 0))),
+            "failed_threads": counts["failed"],
+        }
 
     def validate_source_target(self, value: SourceTarget) -> SourceTarget:
         if not value.is_active:
