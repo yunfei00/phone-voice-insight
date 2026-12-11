@@ -18,12 +18,13 @@ from collectors.honor_club.parser import (
     is_valid_topic_page,
 )
 from django.db import transaction
+from django.db.models.fields.json import KeyTextTransform
 from django.utils.dateparse import parse_date
 
 from apps.collection.models import CollectionDiscoveredThread, CollectionTask, DiscoveryStatus
 from apps.collection.services.orchestration import refresh_source_lease
 from apps.collection.services.review_persistence import persist_review
-from apps.reviews.models import ReviewDiscovery, ReviewRecord
+from apps.reviews.models import PendingHonorReview, ReviewDiscovery, ReviewRecord
 from apps.reviews.services.thread_tree import parse_human_count
 from apps.sources.models import SourceTarget
 
@@ -163,7 +164,7 @@ def _reuse_complete_thread(
     if item.next_reply_page != 1 or item.attempts:
         return False
     raw_count = str(item.listing_data.get("reply_count", "")).strip().replace(",", "")
-    if not raw_count.isascii() or not raw_count.isdecimal():
+    if len(raw_count) > 9 or not raw_count.isascii() or not raw_count.isdecimal():
         return False
     listed = int(raw_count)
     previous = CollectionDiscoveredThread.objects.filter(
@@ -172,9 +173,7 @@ def _reuse_complete_thread(
         status=DiscoveryStatus.SUCCESS,
         expected_reply_pages__gt=0,
     ).exclude(task=task)
-    if source_target.product_id is None:
-        previous = previous.filter(task__source_target__product_id__isnull=True)
-    else:
+    if source_target.product_id is not None:
         previous = previous.filter(task__source_target=source_target)
     prior = previous.order_by("-updated_at", "-id").first()
     if (
@@ -190,8 +189,14 @@ def _reuse_complete_thread(
     main = records.filter(record_type="THREAD", external_id=f"thread:{item.thread_id}").first()
     if main is None:
         return False
-    replies = records.filter(record_type__in=("REPLY", "OFFICIAL_REPLY"), raw_data__thread_id=item.thread_id)
+    replies = records.annotate(thread_key=KeyTextTransform("thread_id", "raw_data")).filter(
+        record_type__in=("REPLY", "OFFICIAL_REPLY"), thread_key=item.thread_id
+    )
     if replies.count() != listed:
+        return False
+    if PendingHonorReview.objects.filter(
+        source_id=source_target.source_id, payload__raw_data__thread_id=item.thread_id
+    ).exists():
         return False
     # Preserve the original owner while recording this additional discovery.
     evidence = {
