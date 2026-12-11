@@ -357,6 +357,10 @@ function staleTask(target: CollectionTargetState): boolean {
 }
 
 const checkpointLabels: Record<string, string> = {
+  incremental_total_pages: '计划扫描页数',
+  incremental_thread_limit: '计划帖子上限',
+  incremental_processed_threads: '已处理帖子数',
+  incremental_page_threads: '当前列表页帖子数',
   fast_skipped_threads: '直接跳过的完整旧帖数',
   reused_existing: '复用已有完整记录',
   next_topic_page: '下一列表页',
@@ -412,6 +416,7 @@ const checkpointLabels: Record<string, string> = {
 }
 
 const checkpointValues: Record<string, string> = {
+  incremental: '增量采集',
   discovery: '列表扫描',
   collection: '帖子与回复采集',
   retry: '失败重试',
@@ -469,6 +474,7 @@ function taskProgress(target: CollectionTargetState): string {
 
 function collectionPhase(task: CollectionTask): string {
   const phase = String(task.last_checkpoint?.phase || '')
+  if (phase === 'incremental') return '正在执行增量采集'
   if (phase === 'discovery') return '正在扫描帖子列表'
   if (phase === 'collection') return '正在采集帖子和回复'
   if (phase === 'retry') return '正在重试失败帖子'
@@ -479,6 +485,11 @@ function collectionPhase(task: CollectionTask): string {
 
 function discoveryProgress(task: CollectionTask): string {
   const progress = task.progress
+  if (progress?.phase === 'incremental') {
+    const pages = `已扫描 ${progress.scanned_pages} / ${progress.total_pages ?? '未知'} 页`
+    const threads = `已处理 ${progress.processed_threads} 帖（上限 ${progress.total_threads}）`
+    return `${pages} · ${threads} · 直接跳过旧帖 ${progress.reused_threads}`
+  }
   if (progress?.total_threads && progress.phase !== 'discovery') {
     const processed = `已处理帖子 ${progress.processed_threads} / ${progress.total_threads}`
     const reused = `直接跳过旧帖 ${progress.reused_threads}`
