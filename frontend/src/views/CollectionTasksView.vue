@@ -358,8 +358,8 @@ function staleTask(target: CollectionTargetState): boolean {
   const task = activeTask(target)
   return Boolean(
     task &&
-      ['RUNNING', 'PENDING'].includes(task.status) &&
-      Date.now() - new Date(task.heartbeat_at || task.updated_at).getTime() > 3 * 60_000,
+    ['RUNNING', 'PENDING'].includes(task.status) &&
+    Date.now() - new Date(task.heartbeat_at || task.updated_at).getTime() > 3 * 60_000,
   )
 }
 
