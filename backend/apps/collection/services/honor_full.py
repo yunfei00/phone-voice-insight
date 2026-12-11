@@ -425,7 +425,8 @@ def run_honor_full_chunk(
                             str(data.get("published_at_raw", "")), reference=raw_page.fetched_at
                         )
                         if published is not None and (
-                            (range_start and published.date() < range_start) or (range_end and published.date() > range_end)
+                            (range_start and published.date() < range_start)
+                            or (range_end and published.date() > range_end)
                         ):
                             continue
                     _, created = CollectionDiscoveredThread.objects.update_or_create(
