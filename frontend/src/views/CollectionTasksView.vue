@@ -356,6 +356,90 @@ function staleTask(target: CollectionTargetState): boolean {
   return Boolean(task && Date.now() - new Date(task.updated_at).getTime() > 10 * 60_000)
 }
 
+const checkpointLabels: Record<string, string> = {
+  next_topic_page: '下一列表页',
+  next_reply_page: '下一回复页',
+  current_thread_id: '当前帖子编号',
+  thread_id: '帖子编号',
+  thread_url: '帖子链接',
+  topic_page: '列表页',
+  page: '页码',
+  cursor: '续采位置',
+  page_kind: '页面类型',
+  topic_id: '话题编号',
+  forum_id: '版块编号',
+  expected_topic_pages: '预计列表总页数',
+  scanned_topic_pages: '已扫描列表页数',
+  expected_reply_pages: '预计回复总页数',
+  reply_pages_scanned: '已扫描回复页数',
+  phase: '执行阶段',
+  discovered_threads: '已发现帖子数',
+  product_matched_threads: '匹配产品帖子数',
+  product_skipped_threads: '跳过的非目标产品帖子数',
+  access_blocked_skipped_threads: '访问受限跳过数',
+  access_blocked_thread_details: '访问受限帖子详情',
+  accessible_scope_verified: '可访问范围已验证',
+  thread_details_success: '详情成功数',
+  thread_details_failed: '详情失败数',
+  reply_count_discrepancies: '回复数量差异',
+  retry_count: '重试次数',
+  unresolved_thread_ids: '未解决帖子编号',
+  unresolved_thread_details: '未解决帖子详情',
+  unresolved_pages: '未解决页码',
+  completion_verified: '完整性已验证',
+  verification_warnings: '验证警告',
+  source_reported_reply_count: '网站显示回复数',
+  collected_reply_count: '已采集回复数',
+  last_error: '最近错误',
+  attempts: '尝试次数',
+  updated_at: '更新时间',
+  start_date: '开始日期',
+  end_date: '截止日期',
+  disk_guard: '磁盘保护',
+  overlap_window: '重叠扫描窗口',
+  historical_backfill: '历史补采',
+  topic_page_count_reliable: '列表总页数可靠',
+  listing_data: '列表数据',
+  advertised_pages: '网站显示页数',
+  request_url: '请求地址',
+  category_priority: '分类优先级',
+  category_order: '分类顺序',
+  reply_count: '回复数',
+  published_at_raw: '原始发布时间',
+  min_free_gib: '最小剩余空间（GiB）',
+}
+
+const checkpointValues: Record<string, string> = {
+  discovery: '列表扫描',
+  collection: '帖子与回复采集',
+  retry: '失败重试',
+  verification: '完整性校验',
+  completed: '已完成',
+  topic: '话题列表',
+  forum: '版块列表',
+  thread: '帖子详情',
+}
+
+function checkpointLabel(key: string): string {
+  return checkpointLabels[key] || '其他字段（' + key + '）'
+}
+
+function localizedReport(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(localizedReport)
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value).map(([key, item]) => [
+        checkpointLabel(key),
+        (key === 'phase' || key === 'page_kind') && typeof item === 'string'
+          ? checkpointValues[item] || item
+          : localizedReport(item),
+      ]),
+    )
+  }
+  if (typeof value === 'boolean') return value ? '是' : '否'
+  return value
+}
+
 function taskProgress(target: CollectionTargetState): string {
   const task = activeTask(target)
   if (!task) return target.active_task ? '正在读取任务进度…' : '无运行任务'
@@ -367,7 +451,7 @@ function taskProgress(target: CollectionTargetState): string {
         /page|thread|cursor/i.test(key) && ['string', 'number'].includes(typeof value),
     )
     .slice(0, 3)
-    .map(([key, value]) => `${key}: ${value}`)
+    .map(([key, value]) => `${checkpointLabel(key)}：${checkpointValues[String(value)] || value}`)
     .join(' · ')
   return `任务 #${task.id} · 新增 ${task.new_records} · 重复 ${task.duplicate_records} · 失败 ${task.failure_count}${location ? ' · ' + location : ''}`
 }
@@ -1186,10 +1270,10 @@ onUnmounted(stopPolling)
           <span v-else>无</span>
         </el-descriptions-item>
         <el-descriptions-item label="完整性报告">
-          <pre>{{ JSON.stringify(selectedTask.verification_report, null, 2) }}</pre>
+          <pre>{{ JSON.stringify(localizedReport(selectedTask.verification_report), null, 2) }}</pre>
         </el-descriptions-item>
-        <el-descriptions-item label="Checkpoint">
-          <pre>{{ JSON.stringify(selectedTask.last_checkpoint, null, 2) }}</pre>
+        <el-descriptions-item label="采集断点">
+          <pre>{{ JSON.stringify(localizedReport(selectedTask.last_checkpoint), null, 2) }}</pre>
         </el-descriptions-item>
         <el-descriptions-item label="错误">{{
           selectedTask.error_message || '—'
