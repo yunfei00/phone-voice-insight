@@ -395,6 +395,9 @@ def run_honor_full_chunk(
                         }
                     )
                     phase = "collection"
+                    CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                        last_checkpoint=checkpoint
+                    )
                     break
                 raise CollectorError(f"话题第 {page_number} 页应有帖子但解析为空", code="EMPTY_TOPIC_PAGE")
             if not records and not page_count_reliable:
@@ -408,6 +411,9 @@ def run_honor_full_chunk(
                     }
                 )
                 phase = "collection"
+                CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                    last_checkpoint=checkpoint
+                )
                 break
             created_on_page = 0
             with transaction.atomic():
@@ -433,43 +439,46 @@ def run_honor_full_chunk(
                         },
                     )
                     created_on_page += int(created)
-            if not page_count_reliable and page_number > 1 and created_on_page == 0:
-                expected_pages = scanned_pages
+                if not page_count_reliable and page_number > 1 and created_on_page == 0:
+                    expected_pages = scanned_pages
+                    checkpoint.update(
+                        {
+                            "phase": "collection",
+                            "expected_topic_pages": expected_pages,
+                            "scanned_topic_pages": scanned_pages,
+                            "topic_page_count_reliable": False,
+                        }
+                    )
+                    phase = "collection"
+                    CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                        last_checkpoint=checkpoint
+                    )
+                    break
+                scanned_pages = page_number
                 checkpoint.update(
                     {
-                        "phase": "collection",
+                        "phase": "discovery",
+                        "next_topic_page": page_number + 1,
                         "expected_topic_pages": expected_pages,
                         "scanned_topic_pages": scanned_pages,
-                        "topic_page_count_reliable": False,
+                        "topic_page_count_reliable": page_count_reliable,
                     }
                 )
-                phase = "collection"
-                break
-            scanned_pages = page_number
-            checkpoint.update(
-                {
-                    "phase": "discovery",
-                    "next_topic_page": page_number + 1,
-                    "expected_topic_pages": expected_pages,
-                    "scanned_topic_pages": scanned_pages,
-                    "topic_page_count_reliable": page_count_reliable,
-                }
-            )
-            if page_count_reliable and page_number >= expected_pages:
-                checkpoint.update({"phase": "collection", "current_thread_id": ""})
+                if page_count_reliable and page_number >= expected_pages:
+                    checkpoint.update({"phase": "collection", "current_thread_id": ""})
+                    CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                        last_checkpoint=checkpoint
+                    )
+                    phase = "collection"
+                    break
                 CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
                     last_checkpoint=checkpoint
                 )
-                phase = "collection"
-                break
-            CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
-                last_checkpoint=checkpoint
-            )
-            if not page_count_reliable and page_number >= fallback_limit:
-                raise CollectorError(
-                    f"话题页数无法可靠解析; 扫描达到安全上限 {fallback_limit}",
-                    code="TOPIC_PAGE_LIMIT",
-                )
+                if not page_count_reliable and page_number >= fallback_limit:
+                    raise CollectorError(
+                        f"话题页数无法可靠解析; 扫描达到安全上限 {fallback_limit}",
+                        code="TOPIC_PAGE_LIMIT",
+                    )
         if phase == "discovery":
             return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
 
