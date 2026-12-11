@@ -449,7 +449,9 @@ function formatReport(value: unknown): string {
 function taskProgress(target: CollectionTargetState): string {
   const task = activeTask(target)
   if (!task) return target.active_task ? '正在读取任务进度…' : '无运行任务'
-  if (task.status === 'PENDING' && !task.progress?.total_pages) return `等待中 · ${task.waiting_reason || '等待来源调度'}`
+  if (task.status === 'PENDING' && !task.progress?.total_pages) {
+    return `等待中 · ${task.waiting_reason || '等待来源调度'}`
+  }
   const checkpoint = task.last_checkpoint || {}
   const location = Object.entries(checkpoint)
     .filter(
@@ -478,7 +480,9 @@ function collectionPhase(task: CollectionTask): string {
 function discoveryProgress(task: CollectionTask): string {
   const progress = task.progress
   if (progress?.total_threads && progress.phase !== 'discovery') {
-    return `已处理帖子 ${progress.processed_threads} / ${progress.total_threads} · 直接跳过旧帖 ${progress.reused_threads} · 待重试/失败 ${progress.failed_threads}`
+    const processed = `已处理帖子 ${progress.processed_threads} / ${progress.total_threads}`
+    const reused = `直接跳过旧帖 ${progress.reused_threads}`
+    return `${processed} · ${reused} · 待重试/失败 ${progress.failed_threads}`
   }
   const checkpoint = task.last_checkpoint || {}
   const scanned = Number(checkpoint.scanned_topic_pages || 0)
