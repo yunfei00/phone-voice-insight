@@ -500,6 +500,14 @@ def run_honor_full_chunk(
             check_collection_stop(task.id)
             checkpoint["current_thread_id"] = item.thread_id
             was_retry = item.status == DiscoveryStatus.FAILED
+            if "known_existing" not in item.listing_data:
+                known = ReviewRecord.objects.filter(
+                    source_id=source_target.source_id,
+                    record_type="THREAD",
+                    external_id=f"thread:{item.thread_id}",
+                ).exists()
+                item.listing_data = {**item.listing_data, "known_existing": known}
+                item.save(update_fields=("listing_data", "updated_at"))
             CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
                 last_checkpoint=checkpoint
             )
