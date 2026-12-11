@@ -310,7 +310,8 @@ function currentStatus(target: CollectionTargetState): string {
   if (target.active_task_status === 'PENDING') {
     return activeTask(target)?.error_message?.includes('RECOVERY:') ? '等待恢复采集' : '等待中'
   }
-  if (target.active_task_status === 'RUNNING') return staleTask(target) ? '心跳超时，等待恢复检查' : '采集中'
+  if (target.active_task_status === 'RUNNING')
+    return staleTask(target) ? '心跳超时，等待恢复检查' : '采集中'
   if (target.active_task_status === 'PAUSED') return '已暂停'
   if (target.active_task_status === 'STOPPING') return '正在停止'
   if (target.status === 'DEGRADED') return '最近运行异常'
@@ -357,8 +358,8 @@ function staleTask(target: CollectionTargetState): boolean {
   const task = activeTask(target)
   return Boolean(
     task &&
-    ['RUNNING', 'PENDING'].includes(task.status) &&
-    Date.now() - new Date(task.heartbeat_at || task.updated_at).getTime() > 3 * 60_000,
+      ['RUNNING', 'PENDING'].includes(task.status) &&
+      Date.now() - new Date(task.heartbeat_at || task.updated_at).getTime() > 3 * 60_000,
   )
 }
 
