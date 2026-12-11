@@ -155,9 +155,7 @@ def _collect_one_thread(
     return inserted, duplicates, reply_pages, product_match, item.next_reply_page > pages
 
 
-def _reuse_complete_thread(
-    task: CollectionTask, source_target: SourceTarget, item: CollectionDiscoveredThread
-) -> bool:
+def _reuse_complete_thread(task: CollectionTask, source_target: SourceTarget, item: CollectionDiscoveredThread) -> bool:
     """Reuse only a previously completed thread with an exact, unchanged reply count."""
     if task.last_checkpoint.get("historical_backfill") or source_target.config_json.get("refresh_existing_threads"):
         return False
@@ -208,7 +206,8 @@ def _reuse_complete_thread(
     if main.source_target_id != source_target.id:
         ids.append(main.pk)
     discoveries = [
-        ReviewDiscovery(review_id=review_id, source_target=source_target, listing_evidence=evidence) for review_id in ids
+        ReviewDiscovery(review_id=review_id, source_target=source_target, listing_evidence=evidence)
+        for review_id in ids
     ]
     ReviewDiscovery.objects.bulk_create(discoveries, ignore_conflicts=True)
     item.expected_reply_pages = prior.expected_reply_pages
