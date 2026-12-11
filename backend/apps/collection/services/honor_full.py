@@ -170,8 +170,6 @@ def _reuse_complete_thread(
         task__source_target__source_id=source_target.source_id,
         thread_id=item.thread_id,
         status=DiscoveryStatus.SUCCESS,
-        source_reported_reply_count=listed,
-        collected_reply_count=listed,
         expected_reply_pages__gt=0,
     ).exclude(task=task)
     if source_target.product_id is None:
@@ -179,7 +177,12 @@ def _reuse_complete_thread(
     else:
         previous = previous.filter(task__source_target=source_target)
     prior = previous.order_by("-updated_at", "-id").first()
-    if prior is None or prior.next_reply_page <= prior.expected_reply_pages:
+    if (
+        prior is None
+        or prior.next_reply_page <= prior.expected_reply_pages
+        or prior.source_reported_reply_count != listed
+        or prior.collected_reply_count != listed
+    ):
         return False
     records = ReviewRecord.objects.filter(source_id=source_target.source_id)
     if source_target.product_id is not None:
@@ -199,13 +202,10 @@ def _reuse_complete_thread(
     ids = list(replies.exclude(source_target=source_target).values_list("id", flat=True))
     if main.source_target_id != source_target.id:
         ids.append(main.pk)
-    ReviewDiscovery.objects.bulk_create(
-        [
-            ReviewDiscovery(review_id=review_id, source_target=source_target, listing_evidence=evidence)
-            for review_id in ids
-        ],
-        ignore_conflicts=True,
-    )
+    discoveries = [
+        ReviewDiscovery(review_id=review_id, source_target=source_target, listing_evidence=evidence) for review_id in ids
+    ]
+    ReviewDiscovery.objects.bulk_create(discoveries, ignore_conflicts=True)
     item.expected_reply_pages = prior.expected_reply_pages
     item.next_reply_page = prior.expected_reply_pages + 1
     item.source_reported_reply_count = listed
@@ -496,7 +496,9 @@ def run_honor_full_chunk(
             check_collection_stop(task.id)
             checkpoint["current_thread_id"] = item.thread_id
             was_retry = item.status == DiscoveryStatus.FAILED
-            CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(last_checkpoint=checkpoint)
+            CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                last_checkpoint=checkpoint
+            )
             try:
                 with transaction.atomic():
                     locked = CollectionTask.objects.select_for_update().get(pk=task.pk)
