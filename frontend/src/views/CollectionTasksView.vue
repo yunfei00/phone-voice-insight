@@ -307,8 +307,10 @@ function baselineText(target: CollectionTargetState): string {
 }
 
 function currentStatus(target: CollectionTargetState): string {
-  if (target.active_task_status === 'PENDING') return '等待中'
-  if (target.active_task_status === 'RUNNING') return staleTask(target) ? '采集可能卡住' : '采集中'
+  if (target.active_task_status === 'PENDING') {
+    return activeTask(target)?.error_message?.includes('RECOVERY:') ? '等待恢复采集' : '等待中'
+  }
+  if (target.active_task_status === 'RUNNING') return staleTask(target) ? '心跳超时，等待恢复检查' : '采集中'
   if (target.active_task_status === 'PAUSED') return '已暂停'
   if (target.active_task_status === 'STOPPING') return '正在停止'
   if (target.status === 'DEGRADED') return '最近运行异常'
@@ -353,7 +355,11 @@ function activeTask(target: CollectionTargetState): CollectionTask | undefined {
 
 function staleTask(target: CollectionTargetState): boolean {
   const task = activeTask(target)
-  return Boolean(task && Date.now() - new Date(task.updated_at).getTime() > 10 * 60_000)
+  return Boolean(
+    task &&
+    ['RUNNING', 'PENDING'].includes(task.status) &&
+    Date.now() - new Date(task.heartbeat_at || task.updated_at).getTime() > 3 * 60_000,
+  )
 }
 
 const checkpointLabels: Record<string, string> = {
@@ -473,6 +479,11 @@ function taskProgress(target: CollectionTargetState): string {
 }
 
 function collectionPhase(task: CollectionTask): string {
+  if (task.status === 'PENDING') {
+    return task.error_message?.includes('RECOVERY:') ? '等待从检查点恢复' : '等待调度'
+  }
+  if (task.status === 'PAUSED') return '已暂停'
+  if (task.status === 'STOPPING') return '正在停止'
   const phase = String(task.last_checkpoint?.phase || '')
   if (phase === 'incremental') return '正在执行增量采集'
   if (phase === 'discovery') return '正在扫描帖子列表'
@@ -480,7 +491,7 @@ function collectionPhase(task: CollectionTask): string {
   if (phase === 'retry') return '正在重试失败帖子'
   if (phase === 'verification') return '正在校验采集完整性'
   if (phase === 'completed') return '采集处理已结束'
-  return task.status === 'PENDING' ? '等待调度' : '正在处理采集任务'
+  return '正在处理采集任务'
 }
 
 function discoveryProgress(task: CollectionTask): string {
@@ -581,12 +592,12 @@ async function recoverStale(target: CollectionTargetState): Promise<void> {
   if (!target.active_task) return
   try {
     await ElMessageBox.confirm(
-      '仅当任务超过 15 分钟无更新且来源租约已过期时允许恢复。请先确认 Worker 没有仍在处理该任务。',
+      '仅当心跳超过 3 分钟且来源租约失效时允许恢复。系统会保留任务和检查点，重新派发。',
       '恢复异常任务',
       { type: 'warning' },
     )
     await recoverStaleCollectionTask(target.active_task)
-    ElMessage.success('异常任务已标记失败，可重新创建采集')
+    ElMessage.success('已提交恢复请求，将保留原任务和检查点')
     await loadTargets(true)
   } catch {
     await loadTargets(true)
@@ -769,6 +780,23 @@ onUnmounted(stopPolling)
             <small>总体估算进度 · {{ discoveryProgress(activeTask(state)!) }}</small>
           </div>
           <p v-if="state.active_task">{{ taskProgress(state) }}</p>
+          <p v-if="activeTask(state)">
+            最近心跳：{{ formatTime(activeTask(state)?.heartbeat_at || null) }}
+          </p>
+          <el-alert
+            v-if="staleTask(state)"
+            type="warning"
+            :closable="false"
+            title="任务心跳超时，系统正在检查是否需要恢复。"
+          />
+          <el-button
+            v-if="staleTask(state) && auth.isAdmin"
+            size="small"
+            type="warning"
+            @click="recoverStale(state)"
+          >
+            安全恢复
+          </el-button>
           <p v-if="state.last_error">{{ state.last_error }}</p>
           <p v-if="activeTask(state)?.waiting_reason">{{ activeTask(state)?.waiting_reason }}</p>
         </template>
@@ -1008,14 +1036,14 @@ onUnmounted(stopPolling)
             >
             <p>
               状态：{{ activeTask(target)?.status || target.active_task_status }} · 最近心跳：{{
-                formatTime(activeTask(target)?.updated_at || null)
+                formatTime(activeTask(target)?.heartbeat_at || null)
               }}
             </p>
             <el-alert
               v-if="staleTask(target)"
               type="warning"
               :closable="false"
-              title="任务超过 10 分钟未更新，可能卡住或 Worker 已停止；请检查任务详情与 Worker 日志，暂勿重复创建任务。"
+              title="任务心跳超过 3 分钟。系统将检查执行租约并尝试自动恢复，请勿重复创建任务。"
             /><el-button size="small" @click="openHistory(target)">查看任务详情</el-button
             ><el-button
               v-if="
