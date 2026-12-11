@@ -765,7 +765,7 @@ def run_collection(
     saved = task.last_checkpoint or {}
     saved_ids = saved.get("incremental_processed_thread_ids")
     resuming = saved.get("phase") == "incremental" and isinstance(saved_ids, list)
-    processed_ids: set[str] = {str(value) for value in saved_ids} if resuming else set()
+    processed_ids: set[str] = {str(value) for value in saved_ids} if resuming and isinstance(saved_ids, list) else set()
     if resuming and isinstance(saved.get("reply_count_snapshot"), dict):
         previous_counts = {**previous_counts, **saved["reply_count_snapshot"]}
     reply_count_snapshot: dict[str, int] = {str(k): int(v) for k, v in previous_counts.items() if str(v).isdigit()}
