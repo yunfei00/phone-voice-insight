@@ -644,15 +644,14 @@ def run_collection(
             check_collection_stop(task.id)
             task.refresh_from_db()
             discovered = task.discovered_threads.count()
-            completed_threads = task.discovered_threads.filter(status__in=("SUCCESS", "SKIPPED")).count()
+            completed_threads = task.discovered_threads.filter(status="SUCCESS")
             task.success_count += chunk.inserted
             task.skipped_count += chunk.duplicates
             task.failure_count += chunk.failed
             task.new_records += chunk.inserted
             task.duplicate_records += chunk.duplicates
-            reused_threads = task.discovered_threads.filter(listing_data__reused_existing=True).count()
-            task.known_threads = reused_threads
-            task.new_threads = task.discovered_threads.filter(status="SUCCESS").count() - reused_threads
+            task.known_threads = completed_threads.filter(listing_data__known_existing=True).count()
+            task.new_threads = completed_threads.count() - task.known_threads
             task.last_checkpoint = chunk.checkpoint
             task.verification_report = chunk.report
             task.completion_verified = chunk.verified
@@ -675,8 +674,8 @@ def run_collection(
             run.success_count = chunk.inserted
             run.skipped_count = chunk.duplicates
             run.failure_count = chunk.failed
-            run.new_threads = max(0, completed_threads - reused_threads)
-            run.known_threads = reused_threads
+            run.new_threads = task.new_threads
+            run.known_threads = task.known_threads
             run.new_records = chunk.inserted
             run.duplicate_records = chunk.duplicates
             run.checkpoint_json = chunk.checkpoint
