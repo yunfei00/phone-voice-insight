@@ -24,6 +24,7 @@ from apps.collection.models import (
 )
 from apps.collection.services.collection_runner import run_collection
 from apps.collection.services.orchestration import (
+    RECOVERY_GRACE,
     CollectionAlreadyActive,
     CollectionSourceBusy,
     DuplicateCollectionExecution,
@@ -234,7 +235,7 @@ def reconcile_collection_tasks() -> dict[str, int]:
             recovered += recover_stale_stopping_tasks(product_id)
 
     paused = CollectionTask.objects.filter(
-        status=CollectionStatus.PAUSED, execution_token__isnull=False, updated_at__lt=now - timedelta(minutes=15)
+        status=CollectionStatus.PAUSED, execution_token__isnull=False, updated_at__lt=now - RECOVERY_GRACE
     )
     for candidate in paused:
         with transaction.atomic():
@@ -259,8 +260,7 @@ def reconcile_collection_tasks() -> dict[str, int]:
     stale = (
         CollectionTask.objects.filter(status=CollectionStatus.RUNNING)
         .filter(
-            Q(heartbeat_at__isnull=True, updated_at__lt=now - timedelta(minutes=15))
-            | Q(heartbeat_at__lt=now - timedelta(minutes=15))
+            Q(heartbeat_at__isnull=True, updated_at__lt=now - RECOVERY_GRACE) | Q(heartbeat_at__lt=now - RECOVERY_GRACE)
         )
         .select_related("source_target")
     )
@@ -268,7 +268,7 @@ def reconcile_collection_tasks() -> dict[str, int]:
         with transaction.atomic():
             task = CollectionTask.objects.select_for_update().get(pk=candidate.pk)
             heartbeat = task.heartbeat_at or task.updated_at
-            if task.status != CollectionStatus.RUNNING or heartbeat > timezone.now() - timedelta(minutes=15):
+            if task.status != CollectionStatus.RUNNING or heartbeat > timezone.now() - RECOVERY_GRACE:
                 continue
             lease = (
                 CollectionSourceLease.objects.select_for_update().filter(source_id=task.source_target.source_id).first()
@@ -298,7 +298,10 @@ def reconcile_collection_tasks() -> dict[str, int]:
                 )
             )
             task.runs.filter(status=CollectionStatus.RUNNING).update(
-                status=CollectionStatus.FAILED, finished_at=timezone.now(), error_message=task.error_message
+                status=CollectionStatus.FAILED,
+                finished_at=timezone.now(),
+                error_message=task.error_message,
+                checkpoint_json=task.last_checkpoint,
             )
             release_source_lease(task.id, old_token)
             CollectionTargetState.objects.filter(source_target=task.source_target).update(

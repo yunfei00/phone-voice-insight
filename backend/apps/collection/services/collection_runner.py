@@ -207,6 +207,8 @@ def _save_progress(
         if run.execution_token is None or task.execution_token != run.execution_token:
             raise StaleCollectionExecution(f"任务 #{task_id} 的旧执行实例已失效")
         execution_token = run.execution_token
+        _check_control_state(task.status)
+        refresh_source_lease(task_id, execution_token)
         task.success_count = inserted
         task.skipped_count = skipped
         task.failure_count = failed
@@ -256,7 +258,6 @@ def _save_progress(
                 "stopped_at_known_boundary",
             )
         )
-    refresh_source_lease(task_id, execution_token)
 
 
 def _finish_success(
@@ -296,8 +297,8 @@ def _finish_success(
         run.completion_verified = verified
         run.verification_report = report or {}
         run.save(update_fields=("status", "finished_at", "completion_verified", "verification_report"))
-    release_source_lease(task_id, execution_token)
-    release_target(task, success=True, verified=verified)
+        release_source_lease(task_id, execution_token)
+        release_target(task, success=True, verified=verified)
 
 
 def _finish_failed(task_id: int, run_id: int, message: str) -> None:
@@ -330,8 +331,8 @@ def _finish_failed(task_id: int, run_id: int, message: str) -> None:
         run.failure_count = task.failure_count
         run.error_message = message
         run.save(update_fields=("status", "finished_at", "failure_count", "error_message"))
-    release_source_lease(task_id, execution_token)
-    release_target(task, success=False, error=message)
+        release_source_lease(task_id, execution_token)
+        release_target(task, success=False, error=message)
 
 
 def _finish_continuation(task_id: int, run_id: int) -> None:
@@ -344,7 +345,8 @@ def _finish_continuation(task_id: int, run_id: int) -> None:
         _check_control_state(task.status)
         task.transition_to(CollectionStatus.SUCCESS)
         task.transition_to(CollectionStatus.PENDING)
-        execution_token = task.execution_token
+        execution_token = run.execution_token
+        refresh_source_lease(task_id, execution_token)
         task.execution_token = None
         task.heartbeat_at = None
         task.waiting_reason = "等待下一采集分块"
@@ -352,7 +354,6 @@ def _finish_continuation(task_id: int, run_id: int) -> None:
         run.status = CollectionStatus.SUCCESS
         run.finished_at = finished_at
         run.save(update_fields=("status", "finished_at"))
-    refresh_source_lease(task_id, execution_token)
 
 
 class CollectionStopRequested(Exception):
@@ -370,8 +371,14 @@ def _check_control_state(status: str) -> None:
         raise CollectionPauseRequested("用户暂停采集")
 
 
-def check_collection_stop(task_id: int) -> None:
-    _check_control_state(CollectionTask.objects.values_list("status", flat=True).get(pk=task_id))
+@transaction.atomic
+def check_collection_stop(task_id: int, execution_token: UUID | None = None) -> None:
+    task = CollectionTask.objects.select_for_update().get(pk=task_id)
+    if execution_token is not None and task.execution_token != execution_token:
+        raise StaleCollectionExecution(f"任务 #{task_id} 的执行代次已失效")
+    _check_control_state(task.status)
+    if execution_token is not None:
+        refresh_source_lease(task_id, execution_token)
 
 
 def _finish_paused(task_id: int, run_id: int, reason: str) -> None:
@@ -413,8 +420,8 @@ def _finish_stopped(task_id: int, run_id: int) -> None:
         CollectionRun.objects.filter(pk=run_id, status=CollectionStatus.RUNNING).update(
             status=CollectionStatus.CANCELLED, finished_at=now
         )
-    release_source_lease(task_id, execution_token)
-    release_target(task, success=False, error="用户主动停止采集")
+        release_source_lease(task_id, execution_token)
+        release_target(task, success=False, error="用户主动停止采集")
 
 
 def _request_log(task_id: int, source: str, page: int, thread_id: str, metadata: dict[str, Any]) -> None:
@@ -463,6 +470,8 @@ def _collect_jd_pages(
     if not validation.is_valid:
         raise CollectorError("; ".join(validation.errors), code="INVALID_TARGET")
     product_id = str(target.config["product_id"])
+    if task is not None:
+        check_collection_stop(task.id, task.execution_token)
     product_page = collector.fetch_page(
         CollectionRequest(
             target=target,
@@ -480,7 +489,7 @@ def _collect_jd_pages(
 
     for page in range(start_page, pages + 1):
         if task is not None:
-            check_collection_stop(task.id)
+            check_collection_stop(task.id, task.execution_token)
         raw_page = collector.fetch_page(
             CollectionRequest(
                 target=target,
@@ -497,6 +506,7 @@ def _collect_jd_pages(
             )
         )
         if task is not None:
+            check_collection_stop(task.id, task.execution_token)
             _request_log(task.id, source_target.source.code, page, "", raw_page.metadata)
         raw_records = collector.parse_records(raw_page)
         main_records = [record for record in raw_records if record.record_type == "REVIEW"]
@@ -524,7 +534,10 @@ def _collect_jd_pages(
             if normalized.record_type == "REVIEW":
                 last_comment_id = str(normalized.external_id or "").removeprefix("jd_review:")
             if persist:
-                result = persist_review(source_target, normalized)
+                with transaction.atomic():
+                    if task is not None:
+                        check_collection_stop(task.id, task.execution_token)
+                    result = persist_review(source_target, normalized)
                 if result.inserted:
                     inserted += 1
                     type_counts[normalized.record_type] += 1
@@ -617,7 +630,7 @@ def run_collection(
                 task=task,
                 run=run,
             )
-            check_collection_stop(task.id)
+            check_collection_stop(task.id, task.execution_token)
             _finish_success(task.id, run.id)
             return summary
         except CollectionPauseRequested as exc:
@@ -626,6 +639,8 @@ def run_collection(
         except CollectionStopRequested:
             _finish_stopped(task.id, run.id)
             return CollectionSummary(0, 0, 0, 0, {}, [], completed=False)
+        except StaleCollectionExecution:
+            raise
         except Exception as exc:
             message = f"{exc.code}: {exc}" if isinstance(exc, CollectorError) else f"COLLECTION_ERROR: {exc}"
             logger.exception("collection_failed collection_task_id=%s source=%s", task.id, source_target.source.code)
@@ -634,55 +649,59 @@ def run_collection(
 
     if task.task_type == CollectionTaskType.FULL or source_target.product_id is None:
         try:
-            check_collection_stop(task.id)
+            check_collection_stop(task.id, task.execution_token)
             chunk = run_honor_full_chunk(
                 task=task,
                 source_target=source_target,
                 collector=collector,
                 target=target,
             )
-            check_collection_stop(task.id)
-            task.refresh_from_db()
-            discovered = task.discovered_threads.count()
-            completed_threads = task.discovered_threads.filter(status="SUCCESS")
-            task.success_count += chunk.inserted
-            task.skipped_count += chunk.duplicates
-            task.failure_count += chunk.failed
-            task.new_records += chunk.inserted
-            task.duplicate_records += chunk.duplicates
-            task.known_threads = completed_threads.filter(listing_data__known_existing=True).count()
-            task.new_threads = completed_threads.count() - task.known_threads
-            task.last_checkpoint = chunk.checkpoint
-            task.verification_report = chunk.report
-            task.completion_verified = chunk.verified
-            # Never write the stale in-memory RUNNING status back over STOPPING.
-            task.save(
-                update_fields=(
-                    "success_count",
-                    "skipped_count",
-                    "failure_count",
-                    "new_records",
-                    "duplicate_records",
-                    "new_threads",
-                    "known_threads",
-                    "last_checkpoint",
-                    "verification_report",
-                    "completion_verified",
-                    "updated_at",
+            check_collection_stop(task.id, task.execution_token)
+            with transaction.atomic():
+                task = CollectionTask.objects.select_for_update().get(pk=task.id)
+                if task.execution_token != run.execution_token:
+                    raise StaleCollectionExecution("采集分块执行代次已失效")
+                _check_control_state(task.status)
+                discovered = task.discovered_threads.count()
+                completed_threads = task.discovered_threads.filter(status="SUCCESS")
+                task.success_count += chunk.inserted
+                task.skipped_count += chunk.duplicates
+                task.failure_count += chunk.failed
+                task.new_records += chunk.inserted
+                task.duplicate_records += chunk.duplicates
+                task.known_threads = completed_threads.filter(listing_data__known_existing=True).count()
+                task.new_threads = completed_threads.count() - task.known_threads
+                task.last_checkpoint = chunk.checkpoint
+                task.verification_report = chunk.report
+                task.completion_verified = chunk.verified
+                # Never write the stale in-memory RUNNING status back over STOPPING.
+                task.save(
+                    update_fields=(
+                        "success_count",
+                        "skipped_count",
+                        "failure_count",
+                        "new_records",
+                        "duplicate_records",
+                        "new_threads",
+                        "known_threads",
+                        "last_checkpoint",
+                        "verification_report",
+                        "completion_verified",
+                        "updated_at",
+                    )
                 )
-            )
-            run.success_count = chunk.inserted
-            run.skipped_count = chunk.duplicates
-            run.failure_count = chunk.failed
-            run.new_threads = task.new_threads
-            run.known_threads = task.known_threads
-            run.new_records = chunk.inserted
-            run.duplicate_records = chunk.duplicates
-            run.checkpoint_json = chunk.checkpoint
-            run.verification_report = chunk.report
-            run.completion_verified = chunk.verified
-            run.save()
-            check_collection_stop(task.id)
+                run.success_count = chunk.inserted
+                run.skipped_count = chunk.duplicates
+                run.failure_count = chunk.failed
+                run.new_threads = task.new_threads
+                run.known_threads = task.known_threads
+                run.new_records = chunk.inserted
+                run.duplicate_records = chunk.duplicates
+                run.checkpoint_json = chunk.checkpoint
+                run.verification_report = chunk.report
+                run.completion_verified = chunk.verified
+                run.save()
+            check_collection_stop(task.id, task.execution_token)
             if chunk.continuation_required:
                 _finish_continuation(task.id, run.id)
             elif chunk.verified:
@@ -714,6 +733,8 @@ def run_collection(
         except CollectionStopRequested:
             _finish_stopped(task.id, run.id)
             return CollectionSummary(0, 0, 0, 0, {}, [], completed=False)
+        except StaleCollectionExecution:
+            raise
         except Exception as exc:
             message = f"{exc.code}: {exc}" if isinstance(exc, CollectorError) else f"COLLECTION_ERROR: {exc}"
             logger.exception("full_collection_failed collection_task_id=%s", task.id)
@@ -741,26 +762,42 @@ def run_collection(
     )
     if not isinstance(previous_counts, dict):
         previous_counts = {}
+    saved = task.last_checkpoint or {}
+    saved_ids = saved.get("incremental_processed_thread_ids")
+    resuming = saved.get("phase") == "incremental" and isinstance(saved_ids, list)
+    processed_ids: set[str] = {str(value) for value in saved_ids} if resuming and isinstance(saved_ids, list) else set()
+    if resuming and isinstance(saved.get("reply_count_snapshot"), dict):
+        previous_counts = {**previous_counts, **saved["reply_count_snapshot"]}
     reply_count_snapshot: dict[str, int] = {str(k): int(v) for k, v in previous_counts.items() if str(v).isdigit()}
+    # List ordering can change while offline. Replay the bounded list window,
+    # but skip committed thread IDs rather than trusting an old positional offset.
     checkpoint: dict[str, Any] = {
+        **(saved if resuming else {}),
         "phase": "incremental",
         "incremental_total_pages": max_pages,
         "incremental_thread_limit": max_threads,
-        "incremental_processed_threads": 0,
+        "incremental_processed_threads": len(processed_ids),
+        "incremental_processed_thread_ids": sorted(processed_ids),
     }
     if reply_count_snapshot:
         checkpoint["reply_count_snapshot"] = reply_count_snapshot
     start_page = 1
     start_index = 0
-    inserted = skipped = failed = scanned = duplicate_records = 0
-    new_threads = known_threads = fast_skipped_threads = 0
+    inserted = task.new_records if resuming else 0
+    skipped = task.skipped_count if resuming else 0
+    failed = task.failure_count if resuming else 0
+    scanned = len(processed_ids)
+    duplicate_records = task.duplicate_records if resuming else 0
+    new_threads = task.new_threads if resuming else 0
+    known_threads = task.known_threads if resuming else 0
+    fast_skipped_threads = int(saved.get("fast_skipped_threads", 0)) if resuming else 0
     stopped_at_known_boundary = False
     type_counts: Counter[str] = Counter()
     samples: list[dict[str, Any]] = []
 
     try:
         for topic_page in range(start_page, max_pages + 1):
-            check_collection_stop(task.id)
+            check_collection_stop(task.id, task.execution_token)
             topic_request = CollectionRequest(
                 target=target,
                 checkpoint=CollectionCheckpoint(
@@ -794,14 +831,21 @@ def run_collection(
             page_start_index = start_index if topic_page == start_page else 0
 
             for thread_index, thread_link in enumerate(thread_links[page_start_index:], start=page_start_index):
-                check_collection_stop(task.id)
+                check_collection_stop(task.id, task.execution_token)
                 if scanned >= max_threads:
                     break
+                listing_data = dict(thread_link.payload)
+                thread_id = str(listing_data.get("thread_id", ""))
+                if thread_id in processed_ids:
+                    continue
                 scanned += 1
+                if thread_id:
+                    processed_ids.add(thread_id)
                 checkpoint["incremental_processed_threads"] = scanned
+                checkpoint["incremental_processed_thread_ids"] = sorted(processed_ids)
                 try:
-                    listing_data = dict(thread_link.payload)
-                    thread_id = str(listing_data["thread_id"])
+                    if not thread_id:
+                        raise CollectorError("帖子缺少标识", code="INVALID_THREAD_ID")
                     thread_external_id = f"thread:{thread_id}"
                     thread_was_known = ReviewRecord.objects.filter(
                         source_id=source_target.source_id,
@@ -854,6 +898,7 @@ def run_collection(
                         ),
                     )
                     raw_thread = collector.fetch_page(thread_request)
+                    check_collection_stop(task.id, task.execution_token)
                     _request_log(task.id, source_target.source.code, topic_page, thread_id, raw_thread.metadata)
                     first_html = (
                         raw_thread.content.decode("utf-8", errors="replace")
@@ -867,7 +912,7 @@ def run_collection(
                         raise CollectorError(f"帖子 {thread_id} 未解析出记录", code="EMPTY_THREAD")
                     reply_pages = extract_thread_page_count(first_html, thread_id=thread_id)
                     for reply_page in range(2, reply_pages + 1):
-                        check_collection_stop(task.id)
+                        check_collection_stop(task.id, task.execution_token)
                         paged_request = CollectionRequest(
                             target=thread_target,
                             checkpoint=CollectionCheckpoint(
@@ -880,6 +925,7 @@ def run_collection(
                             ),
                         )
                         raw_reply_page = collector.fetch_page(paged_request)
+                        check_collection_stop(task.id, task.execution_token)
                         reply_html = (
                             raw_reply_page.content.decode("utf-8", errors="replace")
                             if isinstance(raw_reply_page.content, bytes)
@@ -934,58 +980,60 @@ def run_collection(
                         )
                         continue
 
-                    for raw_record in raw_records:
-                        normalized = collector.normalize_record(raw_record)
-                        result = persist_review(source_target, normalized)
-                        if result.inserted:
-                            inserted += 1
-                            if normalized.record_type == "THREAD":
-                                new_threads += 1
-                            type_counts[normalized.record_type] += 1
-                            if result.review is not None and len(samples) < 10:
-                                samples.append(
-                                    {
-                                        "id": result.review.id,
-                                        "record_type": normalized.record_type,
-                                        "title": normalized.title,
-                                        "content_preview": normalized.content[:80],
-                                        "published_at": normalized.published_at.isoformat()
-                                        if normalized.published_at
-                                        else None,
-                                        "author_role": normalized.author_role,
-                                        "is_official": normalized.is_official,
-                                        "source_url": normalized.source_url,
-                                        "parent_external_id": normalized.parent_external_id,
-                                    }
-                                )
-                        else:
-                            skipped += 1
-                            duplicate_records += 1
+                    with transaction.atomic():
+                        check_collection_stop(task.id, task.execution_token)
+                        for raw_record in raw_records:
+                            normalized = collector.normalize_record(raw_record)
+                            result = persist_review(source_target, normalized)
+                            if result.inserted:
+                                inserted += 1
+                                if normalized.record_type == "THREAD":
+                                    new_threads += 1
+                                type_counts[normalized.record_type] += 1
+                                if result.review is not None and len(samples) < 10:
+                                    samples.append(
+                                        {
+                                            "id": result.review.id,
+                                            "record_type": normalized.record_type,
+                                            "title": normalized.title,
+                                            "content_preview": normalized.content[:80],
+                                            "published_at": normalized.published_at.isoformat()
+                                            if normalized.published_at
+                                            else None,
+                                            "author_role": normalized.author_role,
+                                            "is_official": normalized.is_official,
+                                            "source_url": normalized.source_url,
+                                            "parent_external_id": normalized.parent_external_id,
+                                        }
+                                    )
+                            else:
+                                skipped += 1
+                                duplicate_records += 1
 
-                    if listed_replies is not None:
-                        reply_count_snapshot[thread_id] = listed_replies
-                        checkpoint["reply_count_snapshot"] = reply_count_snapshot
-                    checkpoint = {
-                        **checkpoint,
-                        "topic_page": topic_page,
-                        "thread_index": thread_index + 1,
-                        "last_thread_id": thread_id,
-                    }
-                    _save_progress(
-                        task.id,
-                        run.id,
-                        inserted=inserted,
-                        skipped=skipped,
-                        failed=failed,
-                        checkpoint=checkpoint,
-                        progress_stats={
-                            "new_threads": new_threads,
-                            "known_threads": known_threads,
-                            "new_records": inserted,
-                            "duplicate_records": duplicate_records,
-                            "stopped_at_known_boundary": False,
-                        },
-                    )
+                        if listed_replies is not None:
+                            reply_count_snapshot[thread_id] = listed_replies
+                            checkpoint["reply_count_snapshot"] = reply_count_snapshot
+                        checkpoint = {
+                            **checkpoint,
+                            "topic_page": topic_page,
+                            "thread_index": thread_index + 1,
+                            "last_thread_id": thread_id,
+                        }
+                        _save_progress(
+                            task.id,
+                            run.id,
+                            inserted=inserted,
+                            skipped=skipped,
+                            failed=failed,
+                            checkpoint=checkpoint,
+                            progress_stats={
+                                "new_threads": new_threads,
+                                "known_threads": known_threads,
+                                "new_records": inserted,
+                                "duplicate_records": duplicate_records,
+                                "stopped_at_known_boundary": False,
+                            },
+                        )
                     logger.info(
                         "collection_thread collection_task_id=%s source=%s topic_page=%s thread_id=%s "
                         "parsed_records=%s inserted_records=%s skipped_records=%s checkpoint=%s",
@@ -998,7 +1046,7 @@ def run_collection(
                         skipped,
                         checkpoint,
                     )
-                except CollectionStopRequested:
+                except (CollectionStopRequested, CollectionPauseRequested, StaleCollectionExecution):
                     raise
                 except Exception as exc:
                     failed += 1
@@ -1075,9 +1123,14 @@ def run_collection(
                 },
             )
         _finish_success(task.id, run.id)
+    except CollectionPauseRequested as exc:
+        _finish_paused(task.id, run.id, str(exc))
+        return CollectionSummary(0, 0, 0, 0, {}, [], completed=False)
     except CollectionStopRequested:
         _finish_stopped(task.id, run.id)
         return CollectionSummary(0, 0, 0, 0, {}, [], completed=False)
+    except StaleCollectionExecution:
+        raise
     except Exception as exc:
         if isinstance(exc, CollectorError):
             message = f"{exc.code}: {exc}"

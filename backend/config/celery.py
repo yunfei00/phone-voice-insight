@@ -1,9 +1,12 @@
 """Celery 应用初始化。"""
 
+import logging
 import os
+from typing import Any
 
 from celery import Celery
 from celery.schedules import crontab
+from celery.signals import worker_ready
 
 os.environ.setdefault("DJANGO_SETTINGS_MODULE", "config.settings.development")
 
@@ -16,7 +19,7 @@ app.conf.beat_schedule = {
     **(app.conf.beat_schedule or {}),
     "reconcile-collection-tasks": {
         "task": "reconcile_collection_tasks",
-        "schedule": 60.0,
+        "schedule": 30.0,
     },
     "reconcile-automatic-voice-pipeline": {
         "task": "reconcile_automatic_voice_pipeline",
@@ -53,3 +56,14 @@ app.conf.beat_schedule = {
         "schedule": 600.0,
     },
 }
+
+
+@worker_ready.connect
+def reconcile_on_worker_ready(**_kwargs: Any) -> None:
+    """Check abandoned tasks on startup, without assuming other workers are dead."""
+    from apps.collection.tasks import reconcile_collection_tasks
+
+    try:
+        reconcile_collection_tasks.apply_async(countdown=2)
+    except Exception:
+        logging.getLogger(__name__).exception("collection_startup_reconcile_dispatch_failed")

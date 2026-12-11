@@ -1,5 +1,4 @@
 from collections.abc import Sequence
-from datetime import timedelta
 from typing import Any
 
 from django.db import transaction
@@ -31,6 +30,7 @@ from apps.collection.serializers import (
     CollectionTaskSerializer,
 )
 from apps.collection.services.orchestration import (
+    RECOVERY_GRACE,
     CollectionAlreadyActive,
     claim_existing_task,
     create_collection_task,
@@ -287,10 +287,10 @@ class CollectionTaskViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin
                 .select_related("source_target__source")
                 .get(pk=self.get_object().pk)
             )
-            if task.status not in (CollectionStatus.PENDING, CollectionStatus.RUNNING, CollectionStatus.PAUSED):
+            if task.status not in (CollectionStatus.PENDING, CollectionStatus.RUNNING):
                 return Response({"detail": "任务不是活动状态"}, status=status.HTTP_409_CONFLICT)
             heartbeat = task.heartbeat_at or task.updated_at
-            if heartbeat > timezone.now() - timedelta(minutes=15):
+            if heartbeat > timezone.now() - RECOVERY_GRACE:
                 return Response({"detail": "任务最近仍有更新 无法恢复"}, status=status.HTTP_409_CONFLICT)
             lease = CollectionSourceLease.objects.select_for_update().filter(source=task.source_target.source).first()
             if lease and lease.owner_task_id == task.id and lease.expires_at and lease.expires_at > timezone.now():
@@ -321,6 +321,7 @@ class CollectionTaskViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin
                 status=CollectionStatus.FAILED,
                 finished_at=timezone.now(),
                 error_message=task.error_message,
+                checkpoint_json=task.last_checkpoint,
             )
             release_source_lease(task.id, old_token)
             CollectionTargetState.objects.filter(source_target=task.source_target).update(

@@ -20,8 +20,10 @@ from apps.collection.services.orchestration import (
     CollectionAlreadyActive,
     CollectionSourceBusy,
     DuplicateCollectionExecution,
+    StaleCollectionExecution,
     acquire_source_lease,
     create_collection_task,
+    refresh_source_lease,
     release_source_lease,
 )
 from apps.collection.services.review_persistence import persist_review
@@ -206,8 +208,9 @@ def test_watchdog_recovers_lost_worker_without_losing_checkpoint(
     task.dispatch_token = token
     task.last_checkpoint = {"phase": "collection", "current_thread_id": "123"}
     task.save(update_fields=("dispatch_token", "last_checkpoint", "updated_at"))
-    _start_run(task.id, token)
-    old = timezone.now() - timedelta(minutes=20)
+    executing, first_run = _start_run(task.id, token)
+    assert executing.execution_token is not None
+    old = timezone.now() - timedelta(minutes=4)
     CollectionTask.objects.filter(pk=task.id).update(heartbeat_at=old, updated_at=old)
     CollectionSourceLease.objects.filter(source=task.source_target.source).update(expires_at=old)
 
@@ -229,6 +232,73 @@ def test_watchdog_recovers_lost_worker_without_losing_checkpoint(
     assert task.status == CollectionStatus.PENDING
     assert task.last_checkpoint == {"phase": "collection", "current_thread_id": "123"}
     assert task.dispatch_token is not None
+    first_run.refresh_from_db()
+    assert first_run.status == CollectionStatus.FAILED
+    assert first_run.checkpoint_json == task.last_checkpoint
+    with pytest.raises(StaleCollectionExecution):
+        refresh_source_lease(task.pk, executing.execution_token)
+    resumed, second_run = _start_run(task.pk, task.dispatch_token)
+    assert resumed.execution_token != executing.execution_token
+    assert second_run.run_number == 2
+    assert resumed.last_checkpoint == task.last_checkpoint
+    with pytest.raises(StaleCollectionExecution):
+        refresh_source_lease(task.pk, executing.execution_token)
+
+
+@pytest.mark.django_db
+def test_watchdog_never_reclaims_live_lease(source_target: SourceTarget) -> None:
+    from apps.collection.services.collection_runner import _start_run
+
+    task = create_collection_task(source_target=source_target, task_type=CollectionTaskType.FULL)
+    token = uuid4()
+    task.dispatch_token = token
+    task.save(update_fields=("dispatch_token",))
+    executing, _ = _start_run(task.pk, token)
+    assert executing.execution_token is not None
+    old = timezone.now() - timedelta(minutes=4)
+    CollectionTask.objects.filter(pk=task.pk).update(heartbeat_at=old, updated_at=old)
+    assert reconcile_collection_tasks.run()["recovered"] == 0
+    refresh_source_lease(task.pk, executing.execution_token)
+    task.refresh_from_db()
+    assert task.status == CollectionStatus.RUNNING
+    assert task.heartbeat_at is not None and task.heartbeat_at > old
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", [CollectionStatus.PAUSED, CollectionStatus.STOPPING])
+def test_crash_during_user_control_preserves_intent(source_target: SourceTarget, status: str) -> None:
+    from apps.collection.services.collection_runner import _start_run
+
+    task = create_collection_task(source_target=source_target, task_type=CollectionTaskType.FULL)
+    token = uuid4()
+    task.dispatch_token = token
+    task.save(update_fields=("dispatch_token",))
+    _start_run(task.pk, token)
+    old = timezone.now() - timedelta(minutes=4)
+    CollectionTask.objects.filter(pk=task.pk).update(status=status, heartbeat_at=old, updated_at=old)
+    CollectionSourceLease.objects.filter(owner_task=task).update(expires_at=old)
+    outcome = reconcile_collection_tasks.run()
+    task.refresh_from_db()
+    expected = CollectionStatus.PAUSED if status == CollectionStatus.PAUSED else CollectionStatus.CANCELLED
+    assert outcome["recovered"] == 1
+    assert outcome["dispatched"] == 0
+    assert task.status == expected
+    assert task.execution_token is None
+    assert not CollectionSourceLease.objects.filter(owner_task=task).exists()
+    assert task.runs.get().status == expected
+
+
+def test_worker_startup_requests_reconciliation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from config.celery import reconcile_on_worker_ready
+
+    calls: list[int] = []
+
+    def submit(*, countdown: int) -> None:
+        calls.append(countdown)
+
+    monkeypatch.setattr("apps.collection.tasks.reconcile_collection_tasks.apply_async", submit)
+    reconcile_on_worker_ready()
+    assert calls == [2]
 
 
 @pytest.mark.django_db

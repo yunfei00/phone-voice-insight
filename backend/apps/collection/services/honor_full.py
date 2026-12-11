@@ -82,19 +82,22 @@ def _collect_one_thread(
 ) -> tuple[int, int, int, bool, bool]:
     from apps.collection.services.collection_runner import check_collection_stop
 
-    check_collection_stop(item.task_id)
+    check_collection_stop(item.task_id, execution_token)
     inserted = duplicates = reply_pages = 0
     start_page = max(item.next_reply_page, 1)
     pages = item.expected_reply_pages
     first_page = None
     if start_page == 1:
         first_page = collector.fetch_page(_thread_request(target, item, 1))
+        check_collection_stop(item.task_id, execution_token)
         first_html = _raw_text(first_page)
         if not is_valid_thread_page(first_html):
             raise CollectorError(f"帖子 {item.thread_id} 返回异常页面", code="INVALID_THREAD_PAGE", retryable=True)
         pages = extract_thread_page_count(first_html, thread_id=item.thread_id)
-        item.expected_reply_pages = pages
-        item.save(update_fields=("expected_reply_pages", "updated_at"))
+        with transaction.atomic():
+            check_collection_stop(item.task_id, execution_token)
+            item.expected_reply_pages = pages
+            item.save(update_fields=("expected_reply_pages", "updated_at"))
     if pages < start_page:
         return inserted, duplicates, reply_pages, True, True
 
@@ -104,7 +107,7 @@ def _collect_one_thread(
     excluded_aliases = [str(value) for value in target.config.get("excluded_product_aliases", [])]
     product_match = True
     for page_number in range(start_page, end_page + 1):
-        check_collection_stop(item.task_id)
+        check_collection_stop(item.task_id, execution_token)
         raw_page = (
             first_page
             if page_number == 1 and first_page is not None
@@ -139,7 +142,7 @@ def _collect_one_thread(
                 from apps.collection.services.orchestration import StaleCollectionExecution
 
                 raise StaleCollectionExecution("评论页执行代次已失效")
-            check_collection_stop(item.task_id)
+            check_collection_stop(item.task_id, execution_token)
             for raw_record in records if page_number == 1 else records[1:]:
                 result = persist_review(source_target, collector.normalize_record(raw_record))
                 if result.inserted:
@@ -309,7 +312,7 @@ def run_honor_full_chunk(
     )
     from apps.collection.services.orchestration import StaleCollectionExecution
 
-    check_collection_stop(task.id)
+    check_collection_stop(task.id, task.execution_token)
     if task.execution_token is None:
         raise RuntimeError("采集任务缺少执行代次令牌")
     execution_token = task.execution_token
@@ -339,7 +342,7 @@ def run_honor_full_chunk(
         scanned_pages = int(checkpoint.get("scanned_topic_pages", 0))
         fallback_limit = _config_int(config, "full_fallback_max_topic_pages", 1000, 10000)
         for page_number in range(next_page, next_page + page_chunk):
-            check_collection_stop(task.id)
+            check_collection_stop(task.id, task.execution_token)
             raw_page = collector.fetch_page(
                 CollectionRequest(
                     target=target,
@@ -349,7 +352,7 @@ def run_honor_full_chunk(
                     ),
                 )
             )
-            refresh_source_lease(task.id, execution_token)
+            check_collection_stop(task.id, execution_token)
             html = _raw_text(raw_page)
             if shared:
                 from urllib.parse import urlparse
@@ -392,6 +395,9 @@ def run_honor_full_chunk(
                         }
                     )
                     phase = "collection"
+                    CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                        last_checkpoint=checkpoint
+                    )
                     break
                 raise CollectorError(f"话题第 {page_number} 页应有帖子但解析为空", code="EMPTY_TOPIC_PAGE")
             if not records and not page_count_reliable:
@@ -405,66 +411,75 @@ def run_honor_full_chunk(
                     }
                 )
                 phase = "collection"
-                break
-            created_on_page = 0
-            for position, record in enumerate(records):
-                data = dict(record.payload)
-                if range_start or range_end:
-                    published = parse_honor_datetime(
-                        str(data.get("published_at_raw", "")), reference=raw_page.fetched_at
-                    )
-                    if published is not None and (
-                        (range_start and published.date() < range_start) or (range_end and published.date() > range_end)
-                    ):
-                        continue
-                _, created = CollectionDiscoveredThread.objects.update_or_create(
-                    task=task,
-                    thread_id=str(data["thread_id"]),
-                    defaults={
-                        "topic_page": page_number,
-                        "position": position,
-                        "thread_url": str(data["thread_url"]),
-                        "listing_data": data,
-                    },
-                )
-                created_on_page += int(created)
-            if not page_count_reliable and page_number > 1 and created_on_page == 0:
-                expected_pages = scanned_pages
-                checkpoint.update(
-                    {
-                        "phase": "collection",
-                        "expected_topic_pages": expected_pages,
-                        "scanned_topic_pages": scanned_pages,
-                        "topic_page_count_reliable": False,
-                    }
-                )
-                phase = "collection"
-                break
-            scanned_pages = page_number
-            checkpoint.update(
-                {
-                    "phase": "discovery",
-                    "next_topic_page": page_number + 1,
-                    "expected_topic_pages": expected_pages,
-                    "scanned_topic_pages": scanned_pages,
-                    "topic_page_count_reliable": page_count_reliable,
-                }
-            )
-            if page_count_reliable and page_number >= expected_pages:
-                checkpoint.update({"phase": "collection", "current_thread_id": ""})
                 CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
                     last_checkpoint=checkpoint
                 )
-                phase = "collection"
                 break
-            CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
-                last_checkpoint=checkpoint
-            )
-            if not page_count_reliable and page_number >= fallback_limit:
-                raise CollectorError(
-                    f"话题页数无法可靠解析; 扫描达到安全上限 {fallback_limit}",
-                    code="TOPIC_PAGE_LIMIT",
+            created_on_page = 0
+            with transaction.atomic():
+                check_collection_stop(task.id, execution_token)
+                for position, record in enumerate(records):
+                    data = dict(record.payload)
+                    if range_start or range_end:
+                        published = parse_honor_datetime(
+                            str(data.get("published_at_raw", "")), reference=raw_page.fetched_at
+                        )
+                        if published is not None and (
+                            (range_start and published.date() < range_start)
+                            or (range_end and published.date() > range_end)
+                        ):
+                            continue
+                    _, created = CollectionDiscoveredThread.objects.update_or_create(
+                        task=task,
+                        thread_id=str(data["thread_id"]),
+                        defaults={
+                            "topic_page": page_number,
+                            "position": position,
+                            "thread_url": str(data["thread_url"]),
+                            "listing_data": data,
+                        },
+                    )
+                    created_on_page += int(created)
+                if not page_count_reliable and page_number > 1 and created_on_page == 0:
+                    expected_pages = scanned_pages
+                    checkpoint.update(
+                        {
+                            "phase": "collection",
+                            "expected_topic_pages": expected_pages,
+                            "scanned_topic_pages": scanned_pages,
+                            "topic_page_count_reliable": False,
+                        }
+                    )
+                    phase = "collection"
+                    CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                        last_checkpoint=checkpoint
+                    )
+                    break
+                scanned_pages = page_number
+                checkpoint.update(
+                    {
+                        "phase": "discovery",
+                        "next_topic_page": page_number + 1,
+                        "expected_topic_pages": expected_pages,
+                        "scanned_topic_pages": scanned_pages,
+                        "topic_page_count_reliable": page_count_reliable,
+                    }
                 )
+                if page_count_reliable and page_number >= expected_pages:
+                    checkpoint.update({"phase": "collection", "current_thread_id": ""})
+                    CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                        last_checkpoint=checkpoint
+                    )
+                    phase = "collection"
+                    break
+                CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                    last_checkpoint=checkpoint
+                )
+                if not page_count_reliable and page_number >= fallback_limit:
+                    raise CollectorError(
+                        f"话题页数无法可靠解析; 扫描达到安全上限 {fallback_limit}",
+                        code="TOPIC_PAGE_LIMIT",
+                    )
         if phase == "discovery":
             return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
 
@@ -494,26 +509,28 @@ def run_honor_full_chunk(
                 order.insert(1, "category_order")
         candidates = list(candidates_query.order_by(*order)[:chunk_size])
         for item in candidates:
-            check_collection_stop(task.id)
+            check_collection_stop(task.id, task.execution_token)
             checkpoint["current_thread_id"] = item.thread_id
             was_retry = item.status == DiscoveryStatus.FAILED
-            if "known_existing" not in item.listing_data:
-                known = ReviewRecord.objects.filter(
-                    source_id=source_target.source_id,
-                    record_type="THREAD",
-                    external_id=f"thread:{item.thread_id}",
-                ).exists()
-                item.listing_data = {**item.listing_data, "known_existing": known}
-                item.save(update_fields=("listing_data", "updated_at"))
-            CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
-                last_checkpoint=checkpoint
-            )
+            with transaction.atomic():
+                check_collection_stop(task.id, execution_token)
+                if "known_existing" not in item.listing_data:
+                    known = ReviewRecord.objects.filter(
+                        source_id=source_target.source_id,
+                        record_type="THREAD",
+                        external_id=f"thread:{item.thread_id}",
+                    ).exists()
+                    item.listing_data = {**item.listing_data, "known_existing": known}
+                    item.save(update_fields=("listing_data", "updated_at"))
+                CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                    last_checkpoint=checkpoint
+                )
             try:
                 with transaction.atomic():
                     locked = CollectionTask.objects.select_for_update().get(pk=task.pk)
                     if locked.execution_token != execution_token:
                         raise StaleCollectionExecution("帖子执行代次已失效")
-                    check_collection_stop(task.id)
+                    check_collection_stop(task.id, task.execution_token)
                     if _reuse_complete_thread(task, source_target, item):
                         item.status = DiscoveryStatus.SUCCESS
                         item.last_error = ""
@@ -553,8 +570,10 @@ def run_honor_full_chunk(
                     and isinstance(exc, CollectorError)
                     and exc.code in {"HTTP_403", "HTTP_429", "CHALLENGE_PAGE", "LOGIN_WALL", "BLOCKED_PERMISSION_PAGE"}
                 ):
-                    task.last_checkpoint = checkpoint
-                    task.save(update_fields=("last_checkpoint", "updated_at"))
+                    with transaction.atomic():
+                        check_collection_stop(task.id, execution_token)
+                        task.last_checkpoint = checkpoint
+                        task.save(update_fields=("last_checkpoint", "updated_at"))
                     raise
                 item.attempts += 1
                 error_code = str(getattr(exc, "code", "COLLECTION_ERROR")).upper()
@@ -592,7 +611,9 @@ def run_honor_full_chunk(
                 item.last_error = f"{error_code}: {exc}"
                 if item.status != DiscoveryStatus.BLOCKED_SKIPPED:
                     failed += 1
-            item.save()
+            with transaction.atomic():
+                check_collection_stop(task.id, execution_token)
+                item.save()
             if was_retry:
                 retry_count += 1
             checkpoint["retry_count"] = retry_count
