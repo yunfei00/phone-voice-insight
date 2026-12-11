@@ -14,7 +14,7 @@ from collectors.base import (
     CollectorTarget,
 )
 from collectors.honor_club import HonorClubCollector
-from collectors.honor_club.client import HonorClubClient
+from collectors.honor_club.client import DEFAULT_USER_AGENT, HonorClubClient
 from collectors.honor_club.date_parser import parse_honor_datetime
 from collectors.honor_club.parser import (
     extract_topic_identity,
@@ -156,6 +156,29 @@ def test_invalid_target_is_rejected_without_network() -> None:
 def test_unparseable_partial_date_returns_none_without_reference() -> None:
     assert parse_honor_datetime("1-19 19:14:30") is None
     assert parse_honor_datetime("not-a-date") is None
+
+
+def test_desktop_user_agent_preserves_request_interval() -> None:
+    user_agents: list[str] = []
+    sleeps: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        user_agents.append(request.headers["User-Agent"])
+        return httpx.Response(200, headers={"content-type": "text/html"}, text="<html></html>")
+
+    client = HonorClubClient(
+        transport=httpx.MockTransport(handler),
+        clock=lambda: 0.0,
+        sleeper=sleeps.append,
+    )
+    url = "https://club.honor.com/cn/threadtopic-595-1.html"
+    client.get_html(url, request_interval_seconds=1)
+    client.get_html(url, request_interval_seconds=1)
+    client.get_html(url, request_interval_seconds=5)
+    assert user_agents == [DEFAULT_USER_AGENT] * 3
+    assert DEFAULT_USER_AGENT.startswith("Mozilla/5.0")
+    assert "Chrome/" in DEFAULT_USER_AGENT
+    assert sleeps == [3.0, 5.0]
 
 
 def test_known_mobile_redirect_is_followed_and_canonicalized() -> None:
