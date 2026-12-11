@@ -207,6 +207,7 @@ def _save_progress(
         if run.execution_token is None or task.execution_token != run.execution_token:
             raise StaleCollectionExecution(f"任务 #{task_id} 的旧执行实例已失效")
         execution_token = run.execution_token
+        _check_control_state(task.status)
         refresh_source_lease(task_id, execution_token)
         task.success_count = inserted
         task.skipped_count = skipped
@@ -296,8 +297,8 @@ def _finish_success(
         run.completion_verified = verified
         run.verification_report = report or {}
         run.save(update_fields=("status", "finished_at", "completion_verified", "verification_report"))
-    release_source_lease(task_id, execution_token)
-    release_target(task, success=True, verified=verified)
+        release_source_lease(task_id, execution_token)
+        release_target(task, success=True, verified=verified)
 
 
 def _finish_failed(task_id: int, run_id: int, message: str) -> None:
@@ -330,8 +331,8 @@ def _finish_failed(task_id: int, run_id: int, message: str) -> None:
         run.failure_count = task.failure_count
         run.error_message = message
         run.save(update_fields=("status", "finished_at", "failure_count", "error_message"))
-    release_source_lease(task_id, execution_token)
-    release_target(task, success=False, error=message)
+        release_source_lease(task_id, execution_token)
+        release_target(task, success=False, error=message)
 
 
 def _finish_continuation(task_id: int, run_id: int) -> None:
@@ -370,8 +371,12 @@ def _check_control_state(status: str) -> None:
         raise CollectionPauseRequested("用户暂停采集")
 
 
+@transaction.atomic
 def check_collection_stop(task_id: int, execution_token: UUID | None = None) -> None:
-    _check_control_state(CollectionTask.objects.values_list("status", flat=True).get(pk=task_id))
+    task = CollectionTask.objects.select_for_update().get(pk=task_id)
+    if execution_token is not None and task.execution_token != execution_token:
+        raise StaleCollectionExecution(f"任务 #{task_id} 的执行代次已失效")
+    _check_control_state(task.status)
     if execution_token is not None:
         refresh_source_lease(task_id, execution_token)
 
@@ -415,8 +420,8 @@ def _finish_stopped(task_id: int, run_id: int) -> None:
         CollectionRun.objects.filter(pk=run_id, status=CollectionStatus.RUNNING).update(
             status=CollectionStatus.CANCELLED, finished_at=now
         )
-    release_source_lease(task_id, execution_token)
-    release_target(task, success=False, error="用户主动停止采集")
+        release_source_lease(task_id, execution_token)
+        release_target(task, success=False, error="用户主动停止采集")
 
 
 def _request_log(task_id: int, source: str, page: int, thread_id: str, metadata: dict[str, Any]) -> None:
