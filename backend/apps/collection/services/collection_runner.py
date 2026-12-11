@@ -762,19 +762,35 @@ def run_collection(
     )
     if not isinstance(previous_counts, dict):
         previous_counts = {}
+    saved = task.last_checkpoint or {}
+    saved_ids = saved.get("incremental_processed_thread_ids")
+    resuming = saved.get("phase") == "incremental" and isinstance(saved_ids, list)
+    processed_ids: set[str] = {str(value) for value in saved_ids} if resuming else set()
+    if resuming and isinstance(saved.get("reply_count_snapshot"), dict):
+        previous_counts = {**previous_counts, **saved["reply_count_snapshot"]}
     reply_count_snapshot: dict[str, int] = {str(k): int(v) for k, v in previous_counts.items() if str(v).isdigit()}
+    # List ordering can change while offline. Replay the bounded list window,
+    # but skip committed thread IDs rather than trusting an old positional offset.
     checkpoint: dict[str, Any] = {
+        **(saved if resuming else {}),
         "phase": "incremental",
         "incremental_total_pages": max_pages,
         "incremental_thread_limit": max_threads,
-        "incremental_processed_threads": 0,
+        "incremental_processed_threads": len(processed_ids),
+        "incremental_processed_thread_ids": sorted(processed_ids),
     }
     if reply_count_snapshot:
         checkpoint["reply_count_snapshot"] = reply_count_snapshot
     start_page = 1
     start_index = 0
-    inserted = skipped = failed = scanned = duplicate_records = 0
-    new_threads = known_threads = fast_skipped_threads = 0
+    inserted = task.new_records if resuming else 0
+    skipped = task.skipped_count if resuming else 0
+    failed = task.failure_count if resuming else 0
+    scanned = len(processed_ids)
+    duplicate_records = task.duplicate_records if resuming else 0
+    new_threads = task.new_threads if resuming else 0
+    known_threads = task.known_threads if resuming else 0
+    fast_skipped_threads = int(saved.get("fast_skipped_threads", 0)) if resuming else 0
     stopped_at_known_boundary = False
     type_counts: Counter[str] = Counter()
     samples: list[dict[str, Any]] = []
@@ -818,11 +834,18 @@ def run_collection(
                 check_collection_stop(task.id, task.execution_token)
                 if scanned >= max_threads:
                     break
+                listing_data = dict(thread_link.payload)
+                thread_id = str(listing_data.get("thread_id", ""))
+                if thread_id in processed_ids:
+                    continue
                 scanned += 1
+                if thread_id:
+                    processed_ids.add(thread_id)
                 checkpoint["incremental_processed_threads"] = scanned
+                checkpoint["incremental_processed_thread_ids"] = sorted(processed_ids)
                 try:
-                    listing_data = dict(thread_link.payload)
-                    thread_id = str(listing_data["thread_id"])
+                    if not thread_id:
+                        raise CollectorError("帖子缺少标识", code="INVALID_THREAD_ID")
                     thread_external_id = f"thread:{thread_id}"
                     thread_was_known = ReviewRecord.objects.filter(
                         source_id=source_target.source_id,
@@ -957,60 +980,60 @@ def run_collection(
                         )
                         continue
 
-                    for raw_record in raw_records:
-                        normalized = collector.normalize_record(raw_record)
-                        with transaction.atomic():
-                            check_collection_stop(task.id, task.execution_token)
+                    with transaction.atomic():
+                        check_collection_stop(task.id, task.execution_token)
+                        for raw_record in raw_records:
+                            normalized = collector.normalize_record(raw_record)
                             result = persist_review(source_target, normalized)
-                        if result.inserted:
-                            inserted += 1
-                            if normalized.record_type == "THREAD":
-                                new_threads += 1
-                            type_counts[normalized.record_type] += 1
-                            if result.review is not None and len(samples) < 10:
-                                samples.append(
-                                    {
-                                        "id": result.review.id,
-                                        "record_type": normalized.record_type,
-                                        "title": normalized.title,
-                                        "content_preview": normalized.content[:80],
-                                        "published_at": normalized.published_at.isoformat()
-                                        if normalized.published_at
-                                        else None,
-                                        "author_role": normalized.author_role,
-                                        "is_official": normalized.is_official,
-                                        "source_url": normalized.source_url,
-                                        "parent_external_id": normalized.parent_external_id,
-                                    }
-                                )
-                        else:
-                            skipped += 1
-                            duplicate_records += 1
+                            if result.inserted:
+                                inserted += 1
+                                if normalized.record_type == "THREAD":
+                                    new_threads += 1
+                                type_counts[normalized.record_type] += 1
+                                if result.review is not None and len(samples) < 10:
+                                    samples.append(
+                                        {
+                                            "id": result.review.id,
+                                            "record_type": normalized.record_type,
+                                            "title": normalized.title,
+                                            "content_preview": normalized.content[:80],
+                                            "published_at": normalized.published_at.isoformat()
+                                            if normalized.published_at
+                                            else None,
+                                            "author_role": normalized.author_role,
+                                            "is_official": normalized.is_official,
+                                            "source_url": normalized.source_url,
+                                            "parent_external_id": normalized.parent_external_id,
+                                        }
+                                    )
+                            else:
+                                skipped += 1
+                                duplicate_records += 1
 
-                    if listed_replies is not None:
-                        reply_count_snapshot[thread_id] = listed_replies
-                        checkpoint["reply_count_snapshot"] = reply_count_snapshot
-                    checkpoint = {
-                        **checkpoint,
-                        "topic_page": topic_page,
-                        "thread_index": thread_index + 1,
-                        "last_thread_id": thread_id,
-                    }
-                    _save_progress(
-                        task.id,
-                        run.id,
-                        inserted=inserted,
-                        skipped=skipped,
-                        failed=failed,
-                        checkpoint=checkpoint,
-                        progress_stats={
-                            "new_threads": new_threads,
-                            "known_threads": known_threads,
-                            "new_records": inserted,
-                            "duplicate_records": duplicate_records,
-                            "stopped_at_known_boundary": False,
-                        },
-                    )
+                        if listed_replies is not None:
+                            reply_count_snapshot[thread_id] = listed_replies
+                            checkpoint["reply_count_snapshot"] = reply_count_snapshot
+                        checkpoint = {
+                            **checkpoint,
+                            "topic_page": topic_page,
+                            "thread_index": thread_index + 1,
+                            "last_thread_id": thread_id,
+                        }
+                        _save_progress(
+                            task.id,
+                            run.id,
+                            inserted=inserted,
+                            skipped=skipped,
+                            failed=failed,
+                            checkpoint=checkpoint,
+                            progress_stats={
+                                "new_threads": new_threads,
+                                "known_threads": known_threads,
+                                "new_records": inserted,
+                                "duplicate_records": duplicate_records,
+                                "stopped_at_known_boundary": False,
+                            },
+                        )
                     logger.info(
                         "collection_thread collection_task_id=%s source=%s topic_page=%s thread_id=%s "
                         "parsed_records=%s inserted_records=%s skipped_records=%s checkpoint=%s",
