@@ -281,6 +281,10 @@ def test_mock_forum_three_pages_resume_and_rematch(product: Product, monkeypatch
     assert first.continuation_required
     task.refresh_from_db()
     assert task.discovered_threads.get().next_reply_page == 2
+    progress = CollectionTaskSerializer(task).data["progress"]
+    assert progress["percentage"] == 30
+    assert progress["total_threads"] == 1
+    assert progress["processed_threads"] == 0
     monkeypatch.setattr(
         "apps.collection.services.honor_full.shutil.disk_usage",
         lambda _: SimpleNamespace(free=0, used=60 * 1024**3, total=60 * 1024**3),
@@ -374,6 +378,12 @@ def test_complete_old_thread_skips_network_but_new_reply_is_collected(
     assert run_collection(initial.pk).completion_verified
     assert requests[thread_path] == 1
     assert ReviewRecord.objects.filter(source_target=first).count() == 2
+    prior = initial.discovered_threads.get()
+    assert prior.status == "SUCCESS"
+    assert prior.source_reported_reply_count == 1
+    assert prior.collected_reply_count == 1
+    assert prior.expected_reply_pages == 1
+    assert prior.next_reply_page == 2
 
     repeated = create_collection_task(source_target=second, task_type="FULL")
     assert run_collection(repeated.pk).completion_verified
@@ -381,6 +391,8 @@ def test_complete_old_thread_skips_network_but_new_reply_is_collected(
     assert requests[thread_path] == 1
     assert repeated.verification_report["fast_skipped_threads"] == 1
     assert repeated.new_records == 0
+    assert repeated.new_threads == 0
+    assert repeated.known_threads == 1
     assert repeated.discovered_threads.get().collected_reply_count == 1
     assert ReviewDiscovery.objects.filter(source_target=second).count() == 2
     progress = CollectionTaskSerializer(repeated).data["progress"]
@@ -395,5 +407,7 @@ def test_complete_old_thread_skips_network_but_new_reply_is_collected(
     assert requests[thread_path] == 2
     assert changed.verification_report["fast_skipped_threads"] == 0
     assert changed.new_records == 1
+    assert changed.new_threads == 0
+    assert changed.known_threads == 1
     assert ReviewRecord.objects.filter(source=source, external_id="honor_post:102").exists()
     assert ReviewRecord.objects.get(source=source, external_id="thread:901").product_id == product.pk
