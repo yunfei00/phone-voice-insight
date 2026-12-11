@@ -1072,7 +1072,9 @@ onUnmounted(stopPolling)
         </el-table-column>
         <el-table-column label="状态" width="100">
           <template #default="{ row }: { row: CollectionTask }">
-            <el-tag :type="statusType[row.status]">{{ collectionStatusLabels[row.status] }}</el-tag>
+            <el-tag :type="statusType[row.status]">{{
+              collectionStatusLabels[row.status]
+            }}</el-tag>
           </template>
         </el-table-column>
         <el-table-column label="开始" min-width="135">
@@ -1131,7 +1133,8 @@ onUnmounted(stopPolling)
         </el-descriptions-item>
         <el-descriptions-item label="任务">#{{ selectedTask.id }}</el-descriptions-item>
         <el-descriptions-item label="触发 / 类型 / 状态">
-          {{ triggerLabels[selectedTask.trigger_type] }} / {{ collectionTypeLabels[selectedTask.task_type] }} /
+          {{ triggerLabels[selectedTask.trigger_type] }} /
+          {{ collectionTypeLabels[selectedTask.task_type] }} /
           {{ collectionStatusLabels[selectedTask.status] }}
         </el-descriptions-item>
         <el-descriptions-item label="执行阶段">{{
