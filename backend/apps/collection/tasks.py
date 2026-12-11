@@ -260,8 +260,7 @@ def reconcile_collection_tasks() -> dict[str, int]:
     stale = (
         CollectionTask.objects.filter(status=CollectionStatus.RUNNING)
         .filter(
-            Q(heartbeat_at__isnull=True, updated_at__lt=now - RECOVERY_GRACE)
-            | Q(heartbeat_at__lt=now - RECOVERY_GRACE)
+            Q(heartbeat_at__isnull=True, updated_at__lt=now - RECOVERY_GRACE) | Q(heartbeat_at__lt=now - RECOVERY_GRACE)
         )
         .select_related("source_target")
     )
