@@ -440,6 +440,10 @@ function localizedReport(value: unknown): unknown {
   return value
 }
 
+function formatReport(value: unknown): string {
+  return JSON.stringify(localizedReport(value), null, 2)
+}
+
 function taskProgress(target: CollectionTargetState): string {
   const task = activeTask(target)
   if (!task) return target.active_task ? '正在读取任务进度…' : '无运行任务'
@@ -451,7 +455,10 @@ function taskProgress(target: CollectionTargetState): string {
         /page|thread|cursor/i.test(key) && ['string', 'number'].includes(typeof value),
     )
     .slice(0, 3)
-    .map(([key, value]) => `${checkpointLabel(key)}：${checkpointValues[String(value)] || value}`)
+    .map(([key, value]) => {
+      const display = checkpointValues[String(value)] || value
+      return `${checkpointLabel(key)}：${display}`
+    })
     .join(' · ')
   return `任务 #${task.id} · 新增 ${task.new_records} · 重复 ${task.duplicate_records} · 失败 ${task.failure_count}${location ? ' · ' + location : ''}`
 }
@@ -1270,10 +1277,10 @@ onUnmounted(stopPolling)
           <span v-else>无</span>
         </el-descriptions-item>
         <el-descriptions-item label="完整性报告">
-          <pre>{{ JSON.stringify(localizedReport(selectedTask.verification_report), null, 2) }}</pre>
+          <pre>{{ formatReport(selectedTask.verification_report) }}</pre>
         </el-descriptions-item>
         <el-descriptions-item label="采集断点">
-          <pre>{{ JSON.stringify(localizedReport(selectedTask.last_checkpoint), null, 2) }}</pre>
+          <pre>{{ formatReport(selectedTask.last_checkpoint) }}</pre>
         </el-descriptions-item>
         <el-descriptions-item label="错误">{{
           selectedTask.error_message || '—'
