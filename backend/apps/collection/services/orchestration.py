@@ -30,7 +30,8 @@ ACTIVE_STATUSES = (
     CollectionStatus.PAUSED,
     CollectionStatus.STOPPING,
 )
-LEASE_TTL = timedelta(minutes=10)
+LEASE_TTL = timedelta(minutes=3)
+RECOVERY_GRACE = LEASE_TTL
 
 
 class CollectionAlreadyActive(RuntimeError):
@@ -75,11 +76,27 @@ def recover_stale_stopping_tasks(product_id: int | None) -> int:
         task.status = CollectionStatus.CANCELLED
         task.finished_at = now
         task.error_message = "WORKER_LOST_DURING_STOP: 停止过程中 Worker 失联。系统自动回收。"
-        task.save(update_fields=("status", "finished_at", "error_message", "updated_at"))
+        task.execution_token = None
+        task.heartbeat_at = None
+        task.dispatch_token = None
+        task.dispatched_at = None
+        task.save(
+            update_fields=(
+                "status",
+                "finished_at",
+                "error_message",
+                "execution_token",
+                "heartbeat_at",
+                "dispatch_token",
+                "dispatched_at",
+                "updated_at",
+            )
+        )
         task.runs.filter(status=CollectionStatus.RUNNING).update(
             status=CollectionStatus.CANCELLED,
             finished_at=now,
             error_message=task.error_message,
+            checkpoint_json=task.last_checkpoint,
         )
         CollectionSourceLease.objects.filter(owner_task_id=task.id).update(
             owner_task=None, owner_token=None, expires_at=None, updated_at=now
@@ -180,11 +197,19 @@ def acquire_source_lease(task: CollectionTask, execution_token: UUID) -> None:
     lease.save(update_fields=("owner_task", "owner_token", "expires_at", "updated_at"))
 
 
+@transaction.atomic
 def refresh_source_lease(task_id: int, execution_token: UUID) -> None:
-    CollectionSourceLease.objects.filter(owner_task_id=task_id, owner_token=execution_token).update(
-        expires_at=timezone.now() + LEASE_TTL,
-        updated_at=timezone.now(),
-    )
+    """Fence stale generations and renew both task heartbeat and source lease."""
+    task = CollectionTask.objects.select_for_update().get(pk=task_id)
+    now = timezone.now()
+    if task.execution_token != execution_token:
+        raise StaleCollectionExecution(f"任务 #{task_id} 的执行代次已失效")
+    renewed = CollectionSourceLease.objects.filter(
+        owner_task_id=task_id, owner_token=execution_token, expires_at__gt=now
+    ).update(expires_at=now + LEASE_TTL, updated_at=now)
+    if not renewed:
+        raise StaleCollectionExecution(f"任务 #{task_id} 的执行租约已失效")
+    CollectionTask.objects.filter(pk=task_id, execution_token=execution_token).update(heartbeat_at=now)
 
 
 def release_source_lease(task_id: int, execution_token: UUID | None = None) -> None:
