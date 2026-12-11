@@ -18,7 +18,6 @@ from collectors.honor_club.parser import (
     is_valid_topic_page,
 )
 from django.db import transaction
-from django.db.models.fields.json import KeyTextTransform
 from django.utils.dateparse import parse_date
 
 from apps.collection.models import CollectionDiscoveredThread, CollectionTask, DiscoveryStatus
@@ -187,9 +186,7 @@ def _reuse_complete_thread(task: CollectionTask, source_target: SourceTarget, it
     main = records.filter(record_type="THREAD", external_id=f"thread:{item.thread_id}").first()
     if main is None:
         return False
-    replies = records.annotate(thread_key=KeyTextTransform("thread_id", "raw_data")).filter(
-        record_type__in=("REPLY", "OFFICIAL_REPLY"), thread_key=item.thread_id
-    )
+    replies = records.filter(record_type__in=("REPLY", "OFFICIAL_REPLY"), raw_data__thread_id=item.thread_id)
     if replies.count() != listed:
         return False
     if PendingHonorReview.objects.filter(
