@@ -105,16 +105,28 @@ class CollectionTaskSerializer(serializers.ModelSerializer):
         )
         total, processed = counts["total"], counts["processed"]
         percentage = None
-        if obj.status == "SUCCESS":
-            percentage = 100
-        elif phase == "discovery" and expected:
+        if phase == "discovery" and expected:
             percentage = min(30, round(30 * scanned / expected))
         elif phase in ("collection", "retry", "verification", "completed"):
             percentage = min(99, 30 + round(69 * processed / total)) if total else 30
             if phase == "verification":
                 percentage = 99
+        elif phase == "incremental":
+            expected = int(checkpoint.get("incremental_total_pages", 0))
+            scanned = max(0, int(checkpoint.get("topic_page", 1)) - 1)
+            page_threads = int(checkpoint.get("incremental_page_threads", 0))
+            thread_index = int(checkpoint.get("thread_index", 0))
+            processed = int(checkpoint.get("incremental_processed_threads", 0))
+            total = int(checkpoint.get("incremental_thread_limit", 0))
+            page_fraction = min(1.0, thread_index / page_threads) if page_threads else 0
+            page_progress = (scanned + page_fraction) / expected if expected else 0
+            thread_progress = processed / total if total else 0
+            if obj.status != "SUCCESS" and (expected or total):
+                percentage = min(99, round(100 * max(page_progress, thread_progress)))
         elif obj.status == "PENDING" and not checkpoint:
             percentage = 0
+        if obj.status == "SUCCESS":
+            percentage = 100
         return {
             "phase": phase,
             "percentage": percentage,
