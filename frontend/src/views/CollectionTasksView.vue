@@ -506,7 +506,8 @@ function discoveryProgress(task: CollectionTask): string {
   if (progress?.total_threads && progress.phase !== 'discovery') {
     const processed = `已处理帖子 ${progress.processed_threads} / ${progress.total_threads}`
     const reused = `直接跳过旧帖 ${progress.reused_threads}`
-    return `${processed} · ${reused} · 访问受限跳过 ${progress.blocked_threads ?? 0} · 待重试/失败 ${progress.failed_threads}`
+    const blocked = `访问受限跳过 ${progress.blocked_threads ?? 0}`
+    return `${processed} · ${reused} · ${blocked} · 待重试/失败 ${progress.failed_threads}`
   }
   const checkpoint = task.last_checkpoint || {}
   const scanned = Number(checkpoint.scanned_topic_pages || 0)
@@ -1351,7 +1352,9 @@ onUnmounted(stopPolling)
               · 已尝试 {{ thread.attempts }} 次 · {{ thread.last_error || '访问受限' }}
             </div>
           </template>
-          <span v-else-if="selectedTask.progress?.blocked_threads">详情将在本次采集结束后汇总。</span>
+          <span v-else-if="selectedTask.progress?.blocked_threads"
+            >详情将在本次采集结束后汇总。</span
+          >
           <span v-else>无</span>
         </el-descriptions-item>
         <el-descriptions-item label="完整性报告">
