@@ -257,6 +257,7 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
         and discovered == success + skipped + len(blocked)
         and not failed_items
         and pending == 0
+        and (not blocked or success + skipped > 0)
     )
     if checkpoint.get("historical_backfill"):
         verified = discovered > 0 and discovered == success + len(blocked) and pending == 0
@@ -274,7 +275,7 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
         "access_blocked_skipped_threads": len(blocked),
         "access_blocked_thread_details": blocked,
         "accessible_scope_verified": verified,
-        "all_discovered_threads_accessible": not blocked,
+        "all_discovered_threads_accessible": not blocked and not failed_items and pending == 0,
         "thread_details_success": success,
         "fast_skipped_threads": task.discovered_threads.filter(listing_data__reused_existing=True).count(),
         "thread_details_failed": len(failed_items),
