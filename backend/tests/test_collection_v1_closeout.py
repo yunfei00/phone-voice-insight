@@ -258,8 +258,9 @@ def test_backfill_only_uses_reliable_raw_metadata(source_target: SourceTarget, p
 
 @pytest.mark.django_db
 @pytest.mark.parametrize("status", [CollectionStatus.CANCELLED, CollectionStatus.FAILED])
+@pytest.mark.parametrize("empty_newer_task", [False, True])
 def test_smart_resume_preserves_discovery_and_completed_threads(
-    source_target: SourceTarget, monkeypatch: pytest.MonkeyPatch, status: str
+    source_target: SourceTarget, monkeypatch: pytest.MonkeyPatch, status: str, empty_newer_task: bool
 ) -> None:
     _mark_valid(source_target)
     monkeypatch.setattr(
@@ -284,6 +285,12 @@ def test_smart_resume_preserves_discovery_and_completed_threads(
             next_reply_page=3 if index == 0 else 2,
             expected_reply_pages=2,
         )
+    if empty_newer_task:
+        CollectionTask.objects.create(
+            source_target=source_target,
+            task_type="FULL",
+            status=CollectionStatus.CANCELLED,
+        )
     resumed = start_smart_collection(source_target.id)
     assert resumed.recovered
     assert resumed.task.pk == first.pk
@@ -291,7 +298,7 @@ def test_smart_resume_preserves_discovery_and_completed_threads(
     assert resumed.task.last_checkpoint == first.last_checkpoint
     assert resumed.task.discovered_threads.filter(status="SUCCESS", next_reply_page=3).count() == 1
     assert resumed.task.discovered_threads.filter(status="PENDING", next_reply_page=2).count() == 1
-    assert CollectionTask.objects.filter(source_target=source_target).count() == 1
+    assert CollectionTask.objects.filter(source_target=source_target).count() == (2 if empty_newer_task else 1)
 
 
 @pytest.mark.django_db
@@ -316,3 +323,35 @@ def test_smart_does_not_resume_historical_backfill(
     result = start_smart_collection(source_target.id)
     assert not result.recovered
     assert result.task.pk != history.pk
+
+
+@pytest.mark.django_db
+def test_smart_does_not_resume_older_checkpoint_after_newer_success(
+    source_target: SourceTarget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mark_valid(source_target)
+    monkeypatch.setattr(
+        "apps.collection.tasks.enqueue_collection_task",
+        lambda _task_id, **_kwargs: type("R", (), {"id": "x"})(),
+    )
+    old = CollectionTask.objects.create(
+        source_target=source_target,
+        task_type="FULL",
+        status=CollectionStatus.CANCELLED,
+        last_checkpoint={"phase": "collection", "scanned_topic_pages": 10},
+    )
+    CollectionDiscoveredThread.objects.create(
+        task=old,
+        thread_id="100",
+        thread_url="https://club.honor.com/cn/thread-100-1-1.html",
+        topic_page=1,
+    )
+    CollectionTask.objects.create(
+        source_target=source_target, task_type="FULL", status=CollectionStatus.SUCCESS
+    )
+    CollectionTask.objects.create(
+        source_target=source_target, task_type="FULL", status=CollectionStatus.CANCELLED
+    )
+    result = start_smart_collection(source_target.id)
+    assert not result.recovered
+    assert result.task.pk != old.pk
