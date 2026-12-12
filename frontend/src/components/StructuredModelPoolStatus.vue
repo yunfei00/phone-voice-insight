@@ -45,13 +45,26 @@ onUnmounted(() => {
 <template>
   <el-card v-if="models.length" shadow="never">
     <template #header><strong>多模型运行状态</strong></template>
-    <el-alert v-if="error" title="状态刷新失败，当前显示上次结果" type="warning" :closable="false" />
+    <el-alert
+      v-if="error"
+      title="状态刷新失败，当前显示上次结果"
+      type="warning"
+      :closable="false"
+    />
     <el-table :data="models">
       <el-table-column prop="name" label="模型配置" min-width="120" />
       <el-table-column prop="model" label="模型名称" min-width="140" show-overflow-tooltip />
       <el-table-column label="状态" min-width="140">
         <template #default="{ row }">
-          <el-tag :type="row.status === 'RUNNING' || row.status === 'AVAILABLE' ? 'success' : row.status === 'COOLDOWN' ? 'warning' : 'info'">
+          <el-tag
+            :type="
+              row.status === 'RUNNING' || row.status === 'AVAILABLE'
+                ? 'success'
+                : row.status === 'COOLDOWN'
+                  ? 'warning'
+                  : 'info'
+            "
+          >
             {{ labels[row.status as StructuredModelPoolStatus['status']] }}
           </el-tag>
         </template>

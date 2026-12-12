@@ -657,7 +657,9 @@ onUnmounted(() => {
       </p>
       <div v-if="corpusProgress.batch?.pool_progress">
         <el-tag
-          v-for="(item, index) in corpusProgress.batch.pool_progress.models.filter((row) => row.member__profile__name && row.status === 'SUCCESS')"
+          v-for="(item, index) in corpusProgress.batch.pool_progress.models.filter(
+            (row) => row.member__profile__name && row.status === 'SUCCESS',
+          )"
           :key="index"
           type="success"
           effect="plain"

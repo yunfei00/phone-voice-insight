@@ -878,7 +878,8 @@ export const selectStructuredModel = async (models: StructuredModelPoolConfig[])
 }
 
 export const getStructuredModelPool = async (): Promise<{ models: StructuredModelPoolStatus[] }> =>
-  (await apiClient.get<{ models: StructuredModelPoolStatus[] }>('/structured-batches/model-pool/')).data
+  (await apiClient.get<{ models: StructuredModelPoolStatus[] }>('/structured-batches/model-pool/'))
+    .data
 
 export const getAssistantModels = async (): Promise<AssistantModelList> =>
   (await apiClient.get<AssistantModelList>('/assistant/models/')).data

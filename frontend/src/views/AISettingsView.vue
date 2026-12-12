@@ -37,7 +37,12 @@ const totalPoolConcurrency = computed(() =>
 )
 function syncStructuredOptions(ids: number[]): void {
   for (const id of ids) {
-    structuredOptions[id] ??= { model_id: id, concurrency: 1, requests_per_minute: 10, priority: 100 }
+    structuredOptions[id] ??= {
+      model_id: id,
+      concurrency: 1,
+      requests_per_minute: 10,
+      priority: 100,
+    }
   }
 }
 const assigning = ref(false)
@@ -198,7 +203,9 @@ async function assignStructuredModel(): Promise<void> {
   syncStructuredOptions(structuredSelection.value)
   assigning.value = true
   try {
-    await selectStructuredModel(structuredSelection.value.map((id) => ({ ...structuredOptions[id] })))
+    await selectStructuredModel(
+      structuredSelection.value.map((id) => ({ ...structuredOptions[id] })),
+    )
     await loadAssistantModels()
     ElMessage.success('结构化分析模型池已更新，任务自动分配给可用模型')
   } catch (error) {
@@ -403,17 +410,32 @@ onMounted(() => {
           >
         </div>
         <p>可用模型动态领取任务，离线或限流时自动冷却并切换其他已选模型。</p>
-        <p>已选 {{ structuredSelection.length }} 个模型，总并发 {{ totalPoolConcurrency }}（上限32）。</p>
+        <p>
+          已选 {{ structuredSelection.length }} 个模型，总并发
+          {{ totalPoolConcurrency }}（上限32）。
+        </p>
         <div v-for="id in structuredSelection" :key="id" class="pool-member-config">
           <template v-if="structuredOptions[id]">
-            <strong>{{ assistantModels?.results.find((item) => item.id === id)?.name || id }}</strong>
+            <strong>{{
+              assistantModels?.results.find((item) => item.id === id)?.name || id
+            }}</strong>
             <label>
               并发数
-              <el-input-number v-model="structuredOptions[id].concurrency" :min="1" :max="8" size="small" />
+              <el-input-number
+                v-model="structuredOptions[id].concurrency"
+                :min="1"
+                :max="8"
+                size="small"
+              />
             </label>
             <label>
               每分钟请求上限
-              <el-input-number v-model="structuredOptions[id].requests_per_minute" :min="1" :max="120" size="small" />
+              <el-input-number
+                v-model="structuredOptions[id].requests_per_minute"
+                :min="1"
+                :max="120"
+                size="small"
+              />
             </label>
           </template>
         </div>
