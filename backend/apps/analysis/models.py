@@ -106,6 +106,9 @@ class AnalysisBatch(TimeStampedModel):
     output_cost_per_million = models.DecimalField("输出百万 Token 单价", max_digits=12, decimal_places=4, default=0)
     review_required_count = models.PositiveIntegerField("待复核数量", default=0)
     cancelled_at = models.DateTimeField("取消时间", null=True, blank=True)
+    pool_initialized = models.BooleanField(default=False)
+    pool_dispatch_token = models.CharField(max_length=36, blank=True)
+    pool_dispatch_until = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ("-created_at",)
@@ -371,3 +374,48 @@ class StructuredManualDisposition(TimeStampedModel):
         related_name="manual_structured_approved",
     )
     reviewed_at = models.DateTimeField(null=True, blank=True)
+
+
+class StructuredPoolMember(models.Model):
+    """Administrator-selected profile with independent capacity and health state."""
+
+    profile = models.OneToOneField(
+        "assistant.AssistantModelProfile", on_delete=models.CASCADE, related_name="structured_pool_member"
+    )
+    enabled = models.BooleanField(default=True)
+    concurrency = models.PositiveSmallIntegerField(default=1)
+    requests_per_minute = models.PositiveSmallIntegerField(default=10)
+    priority = models.PositiveSmallIntegerField(default=100)
+    cooldown_until = models.DateTimeField(null=True, blank=True)
+    next_request_at = models.DateTimeField(null=True, blank=True)
+    failure_streak = models.PositiveSmallIntegerField(default=0)
+    last_error = models.CharField(max_length=80, blank=True)
+    last_success_at = models.DateTimeField(null=True, blank=True)
+
+
+class StructuredPoolItem(models.Model):
+    """Durable, fenced work item; model failures never lose the original content ID."""
+
+    batch = models.ForeignKey(AnalysisBatch, on_delete=models.CASCADE, related_name="pool_items")
+    content = models.ForeignKey(ReviewRecord, on_delete=models.CASCADE, related_name="structured_pool_items")
+    member = models.ForeignKey(StructuredPoolMember, on_delete=models.SET_NULL, null=True, blank=True)
+    run = models.ForeignKey(AnalysisRun, on_delete=models.SET_NULL, null=True, blank=True)
+    status = models.CharField(max_length=12, default="PENDING")
+    lease_token = models.CharField(max_length=36, blank=True)
+    lease_until = models.DateTimeField(null=True, blank=True)
+    force_reclassify = models.BooleanField(default=False)
+    max_retries = models.PositiveSmallIntegerField(default=1)
+    attempts = models.PositiveIntegerField(default=0)
+    quality_failures = models.PositiveSmallIntegerField(default=0)
+    error_code = models.CharField(max_length=80, blank=True)
+    attempted_members = models.JSONField(default=list, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=("batch", "content"), name="uniq_structured_pool_batch_content"),
+        ]
+        indexes = [
+            models.Index(fields=("batch", "status"), name="struct_pool_batch_status"),
+            models.Index(fields=("member", "status"), name="struct_pool_member_status"),
+            models.Index(fields=("content", "status"), name="struct_pool_content_status"),
+        ]
