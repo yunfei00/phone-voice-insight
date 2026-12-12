@@ -156,8 +156,21 @@ class AssistantChatRequestSerializer(serializers.Serializer):
     content = serializers.CharField(max_length=4000, trim_whitespace=True)
     product_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
     source_id = serializers.IntegerField(required=False, allow_null=True, min_value=1)
-    start_date = serializers.DateField(required=False)
-    end_date = serializers.DateField(required=False)
+    start_date = serializers.DateField(required=False, allow_null=True)
+    end_date = serializers.DateField(required=False, allow_null=True)
+
+    def to_internal_value(self, data: Any) -> dict[str, Any]:
+        # Legacy assistant clients sent the dashboard's all-time sentinel as a date.
+        if isinstance(data, dict):
+            data = data.copy()
+            if any(str(data.get(key, "")).strip().lower() == "all" for key in ("start_date", "end_date")):
+                data.pop("start_date", None)
+                data.pop("end_date", None)
+            else:
+                for key in ("start_date", "end_date"):
+                    if data.get(key) == "":
+                        data.pop(key, None)
+        return super().to_internal_value(data)
 
     def validate(self, attrs: dict[str, Any]) -> dict[str, Any]:
         if attrs.get("start_date") and attrs.get("end_date") and attrs["start_date"] > attrs["end_date"]:

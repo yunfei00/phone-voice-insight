@@ -169,7 +169,7 @@ describe('AI 智能助手工作台', () => {
     app.unmount()
   })
 
-  it('发送问题时携带驾驶舱筛选并展示流式证据', async () => {
+  it('发送问题时保留产品筛选但不继承日期并展示流式证据', async () => {
     const { app, container } = mount()
     await flush()
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement
@@ -186,8 +186,6 @@ describe('AI 智能助手工作台', () => {
       expect.objectContaining({
         content: '最近有哪些主要问题？',
         product_id: 1,
-        start_date: '2026-10-01',
-        end_date: '2026-10-29',
       }),
       expect.any(Function),
       expect.any(AbortSignal),

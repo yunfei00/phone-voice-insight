@@ -44,6 +44,7 @@ const route = useRoute()
 const router = useRouter()
 const auth = useAuthStore()
 const projectionMode = computed(() => route.path === '/dashboard' && route.query.fullscreen === '1')
+const assistantMode = computed(() => route.path === '/ai-assistant')
 const mobileMenuOpen = ref(false)
 const sidebarCollapsed = ref(initialSidebarCollapsed())
 const baseNavigationItems = [
@@ -137,7 +138,7 @@ watch(sidebarCollapsed, (collapsed) => {
 <template>
   <div
     class="app-shell"
-    :class="{ 'projection-shell': projectionMode }"
+    :class="{ 'projection-shell': projectionMode, 'assistant-shell': assistantMode }"
     :style="{ '--sidebar-width': `${sidebarWidth}px` }"
   >
     <aside class="sidebar" :class="{ open: mobileMenuOpen, collapsed: sidebarCollapsed }">
@@ -379,6 +380,26 @@ watch(sidebarCollapsed, (collapsed) => {
   padding: 28px;
 }
 
+.assistant-shell {
+  height: 100dvh;
+  min-height: 0;
+  overflow: hidden;
+}
+.assistant-shell .main {
+  display: flex;
+  min-height: 0;
+  flex-direction: column;
+}
+.assistant-shell .topbar {
+  flex: 0 0 64px;
+}
+.assistant-shell .content {
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  padding: 12px;
+}
+
 .topbar-right,
 .user-trigger {
   display: flex;
@@ -408,6 +429,11 @@ watch(sidebarCollapsed, (collapsed) => {
   padding: 0;
 }
 
+@media (max-height: 520px) {
+  .assistant-shell .content {
+    overflow-y: auto;
+  }
+}
 @media (max-width: 768px) {
   .sidebar {
     position: fixed;
