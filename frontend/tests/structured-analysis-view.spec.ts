@@ -8,6 +8,7 @@ import {
   getStructuredAnalyses,
   getStructuredBatches,
   getStructuredCorpusProgress,
+  getStructuredModelPool,
   getStructuredQuality,
   getTaxonomy,
 } from '@/api'
@@ -20,6 +21,7 @@ vi.mock('@/api', () => ({
   getStructuredAggregates: vi.fn(),
   getStructuredBatches: vi.fn(),
   getStructuredCorpusProgress: vi.fn(),
+  getStructuredModelPool: vi.fn(),
   getStructuredQuality: vi.fn(),
   getProducts: vi.fn(),
   getTaxonomy: vi.fn(),
@@ -86,6 +88,7 @@ describe('StructuredAnalysisView', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
     vi.clearAllMocks()
+    vi.mocked(getStructuredModelPool).mockResolvedValue({ models: [] })
     vi.mocked(getTaxonomy).mockResolvedValue({
       taxonomy_version: '1.0.0',
       name: 'V1',
@@ -237,7 +240,8 @@ describe('StructuredAnalysisView', () => {
     expect(intervals.filter((delay) => delay === 60_000)).toHaveLength(1)
 
     app.unmount()
-    expect(clearIntervalSpy).toHaveBeenCalledTimes(2)
+    expect(intervals.filter((delay) => delay === 10_000)).toHaveLength(1)
+    expect(clearIntervalSpy).toHaveBeenCalledTimes(3)
   })
 
   it('页面卸载后停止进度刷新', async () => {

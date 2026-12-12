@@ -96,6 +96,8 @@ class SourceTargetSerializer(serializers.ModelSerializer):
     def update(self, instance: SourceTarget, validated_data: dict[str, object]) -> SourceTarget:
         old_config = instance.config_json
         new_config = validated_data.get("config_json", old_config)
+        if not isinstance(new_config, dict):
+            raise serializers.ValidationError({"config_json": "配置必须是 JSON 对象"})
         scope_changed = {key: value for key, value in old_config.items() if key != "request_interval_seconds"} != {
             key: value for key, value in new_config.items() if key != "request_interval_seconds"
         }

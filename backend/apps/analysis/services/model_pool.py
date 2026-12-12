@@ -429,9 +429,9 @@ def run_pool_batch(batch_id: int, *, slice_seconds: float = 60) -> dict[str, Any
                 ).update(pool_dispatch_until=_lease_until())
                 if not heartbeat:
                     break
-                for claim in active.values():
+                for live_claim in active.values():
                     StructuredPoolItem.objects.filter(
-                        pk=claim[0], lease_token=claim[1], status="RUNNING", lease_until__gt=now
+                        pk=live_claim[0], lease_token=live_claim[1], status="RUNNING", lease_until__gt=now
                     ).update(lease_until=_lease_until())
                 if status != AnalysisBatchStatus.RUNNING or time.monotonic() >= deadline:
                     if not active:
