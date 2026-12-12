@@ -5,18 +5,32 @@ from typing import Any
 import pytest
 from ai.providers.base import AIProvider, AIProviderError, AIProviderResponse
 from ai.schemas.review_analysis import ReviewAnalysisInput
+from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 
 from apps.analysis.models import (
+    AnalysisBatch,
+    AnalysisBatchStatus,
     AnalysisReviewRecord,
     AnalysisRun,
     OpinionAspect,
     StructuredAnalysis,
+    StructuredPoolItem,
+    StructuredPoolMember,
     StructuredRunStatus,
 )
+from apps.analysis.services.model_pool import (
+    _coordinator_claim,
+    claim_item,
+    finish_item,
+    prepare_pool_batch,
+    recover_expired_items,
+    refresh_batch,
+)
 from apps.analysis.services.structured_engine import analyze_content
+from apps.assistant.models import AssistantModelProfile, AssistantModelSelection
 from apps.products.models import Product
 from apps.reviews.models import (
     AuthorRole,
@@ -461,3 +475,140 @@ def test_ambiguous_posts_reject_invented_codes_and_offer_legal_retry(
     assert "NET.CELLULAR" in feedback
     assert invented_code not in load_taxonomy().topic_parent_map
     assert _taxonomy_retry_feedback({"aspects": [{"topic_code": "NET.CELLULAR"}]}) == ""
+
+
+@pytest.fixture
+def pool_batch(api_client, review):  # type: ignore[no-untyped-def]
+    user = get_user_model().objects.get(username="test-admin")
+    members = []
+    for name in ("pool-a", "pool-b"):
+        profile = AssistantModelProfile.objects.create(user=user, name=name, provider="fake", model=name)
+        members.append(StructuredPoolMember.objects.create(profile=profile))
+    batch = AnalysisBatch.objects.create(
+        created_by=user,
+        product=review.product,
+        source=review.source,
+        corpus_version="structured-v1",
+        provider="MODEL_POOL",
+        model_name="pool",
+        prompt_version="structured_analysis_v1",
+        requested_count=1,
+        dry_run=False,
+    )
+    assert prepare_pool_batch(batch.pk, [review.pk, review.pk])
+    assert batch.pool_items.count() == 1
+    assert _coordinator_claim(batch.pk, "coordinator")
+    return batch, members[0], members[1]
+
+
+@pytest.mark.django_db
+def test_pool_offline_model_releases_task_and_other_model_completes(pool_batch, review):  # type: ignore[no-untyped-def]
+    batch, first, second = pool_batch
+    claim = claim_item(batch.pk, "coordinator", first.pk)
+    assert claim is not None
+    assert claim_item(batch.pk, "coordinator", second.pk) is None
+    run = analyze_content(review.pk, TimeoutProvider(), batch_id=batch.pk, pool_claim=claim)
+    finish_item(claim, first.pk, run)
+    first.refresh_from_db()
+    assert first.cooldown_until > timezone.now()
+    item = batch.pool_items.get()
+    assert item.status == "PENDING"
+    assert item.quality_failures == 0
+    assert claim_item(batch.pk, "coordinator", first.pk) is None
+    other = claim_item(batch.pk, "coordinator", second.pk)
+    assert other is not None
+    result = analyze_content(review.pk, StructuredProvider(), batch_id=batch.pk, pool_claim=other)
+    finish_item(other, second.pk, result)
+    assert refresh_batch(batch.pk, "coordinator") == AnalysisBatchStatus.SUCCESS
+    batch.refresh_from_db()
+    assert batch.success_count == 1 and batch.failed_count == 0
+    assert AnalysisRun.objects.filter(content=review, is_current=True).count() == 1
+
+
+@pytest.mark.django_db
+def test_pool_recovers_lease_and_rejects_late_result(pool_batch, review):  # type: ignore[no-untyped-def]
+    batch, first, second = pool_batch
+    old_claim = claim_item(batch.pk, "coordinator", first.pk)
+    assert old_claim is not None
+
+    class InterruptedProvider(StructuredProvider):
+        def analyze_review(
+            self, request: ReviewAnalysisInput, *, prompt: str, validation_feedback: str = ""
+        ) -> AIProviderResponse:
+            StructuredPoolItem.objects.filter(pk=old_claim[0]).update(
+                lease_until=timezone.now() - timedelta(seconds=1)
+            )
+            assert recover_expired_items(batch.pk) == 1
+            new_claim = claim_item(batch.pk, "coordinator", second.pk)
+            assert new_claim is not None
+            new_run = analyze_content(review.pk, StructuredProvider(), batch_id=batch.pk, pool_claim=new_claim)
+            finish_item(new_claim, second.pk, new_run)
+            return super().analyze_review(request, prompt=prompt, validation_feedback=validation_feedback)
+
+    old_run = analyze_content(review.pk, InterruptedProvider(), batch_id=batch.pk, pool_claim=old_claim)
+    finish_item(old_claim, first.pk, old_run)
+    item = batch.pool_items.get()
+    assert item.status == "SUCCESS"
+    assert item.run_id != old_run.pk
+    assert AnalysisRun.objects.get(content=review, is_current=True).pk == item.run_id
+    assert refresh_batch(batch.pk, "coordinator") == AnalysisBatchStatus.SUCCESS
+
+
+@pytest.mark.django_db
+def test_pool_waits_when_all_models_offline_and_recovers(pool_batch, review):  # type: ignore[no-untyped-def]
+    batch, first, second = pool_batch
+    for member in (first, second):
+        claim = claim_item(batch.pk, "coordinator", member.pk)
+        assert claim is not None
+        finish_item(claim, member.pk, None, "AI_CONNECTION_FAILED")
+    assert refresh_batch(batch.pk, "coordinator") == AnalysisBatchStatus.RUNNING
+    batch.refresh_from_db()
+    assert batch.failed_count == 0
+    assert batch.pool_items.get().status == "PENDING"
+    assert batch.error_message
+    StructuredPoolMember.objects.filter(pk=first.pk).update(cooldown_until=timezone.now() - timedelta(seconds=1))
+    claim = claim_item(batch.pk, "coordinator", first.pk)
+    assert claim is not None
+    result = analyze_content(review.pk, StructuredProvider(), batch_id=batch.pk, pool_claim=claim)
+    finish_item(claim, first.pk, result)
+    first.refresh_from_db()
+    assert first.failure_streak == 0
+    assert first.last_success_at is not None
+
+
+@pytest.mark.django_db
+def test_pool_configuration_is_separate_from_assistant(pool_batch, api_client):  # type: ignore[no-untyped-def]
+    _batch, first, second = pool_batch
+    AssistantModelSelection.objects.update_or_create(slot="assistant", defaults={"profile": second.profile})
+    response = api_client.post(
+        "/api/v1/assistant/models/select-structured/",
+        {
+            "models": [
+                {"model_id": first.profile_id, "concurrency": 2, "requests_per_minute": 20},
+                {"model_id": second.profile_id},
+            ]
+        },
+        format="json",
+    )
+    assert response.status_code == 200, response.data
+    assert len(response.data["structured_models"]) == 2
+    first.refresh_from_db()
+    assert first.concurrency == 2
+    assert first.requests_per_minute == 20
+    assert AssistantModelSelection.objects.get(slot="assistant").profile_id == second.profile_id
+    invalid = api_client.post(
+        "/api/v1/assistant/models/select-structured/",
+        {"models": [{"model_id": first.profile_id}, {"model_id": first.profile_id}]},
+        format="json",
+    )
+    assert invalid.status_code == 400
+
+
+@pytest.mark.django_db
+def test_pool_pause_preserves_exact_items_and_prevents_claims(pool_batch):  # type: ignore[no-untyped-def]
+    batch, first, _second = pool_batch
+    original_ids = list(batch.pool_items.values_list("content_id", flat=True))
+    AnalysisBatch.objects.filter(pk=batch.pk).update(status=AnalysisBatchStatus.PAUSED)
+    assert claim_item(batch.pk, "coordinator", first.pk) is None
+    assert prepare_pool_batch(batch.pk, [])
+    assert list(batch.pool_items.values_list("content_id", flat=True)) == original_ids
