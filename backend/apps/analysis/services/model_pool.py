@@ -5,7 +5,7 @@ import logging
 import time
 import uuid
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -66,7 +66,7 @@ def prepare_pool_batch(batch_id: int, content_ids: list[int], *, force: bool = F
     return True
 
 
-def _lease_until():
+def _lease_until() -> datetime:
     return timezone.now() + timedelta(seconds=LEASE_SECONDS)
 
 
