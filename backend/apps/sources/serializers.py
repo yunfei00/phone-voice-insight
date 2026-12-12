@@ -61,6 +61,10 @@ class SourceTargetSerializer(serializers.ModelSerializer):
             config = attrs.get("config_json", getattr(self.instance, "config_json", {}))
             if not isinstance(config, dict):
                 raise serializers.ValidationError({"config_json": "入口配置必须是对象"})
+            if "request_interval_seconds" in config:
+                interval = config["request_interval_seconds"]
+                if type(interval) is not int or not 3 <= interval <= 60:
+                    raise serializers.ValidationError({"config_json": "采集间隔必须为 3 至 60 秒的整数"})
             dates: dict[str, date] = {}
             for key in ("start_date", "end_date"):
                 value = config.get(key)
@@ -90,12 +94,15 @@ class SourceTargetSerializer(serializers.ModelSerializer):
         return attrs
 
     def update(self, instance: SourceTarget, validated_data: dict[str, object]) -> SourceTarget:
+        old_config = instance.config_json
+        new_config = validated_data.get("config_json", old_config)
+        scope_changed = (
+            {key: value for key, value in old_config.items() if key != "request_interval_seconds"}
+            != {key: value for key, value in new_config.items() if key != "request_interval_seconds"}
+        )
         if (
             instance.target_type in FORUM_TARGET_TYPES
-            and (
-                validated_data.get("is_active") is False
-                or validated_data.get("config_json", instance.config_json) != instance.config_json
-            )
+            and (validated_data.get("is_active") is False or scope_changed)
             and instance.collection_tasks.filter(
                 status__in=(
                     CollectionStatus.PENDING,
@@ -107,7 +114,6 @@ class SourceTargetSerializer(serializers.ModelSerializer):
         ):
             raise serializers.ValidationError("请先停止采集任务再修改配置或禁用入口")
         old_url = instance.target_url
-        old_config = instance.config_json
         new_url = str(validated_data.get("target_url", old_url))
         if (
             new_url != old_url
@@ -135,7 +141,7 @@ class SourceTargetSerializer(serializers.ModelSerializer):
                     "updated_at",
                 )
             )
-        if new_url != old_url or (target.target_type in FORUM_TARGET_TYPES and old_config != target.config_json):
+        if new_url != old_url or (target.target_type in FORUM_TARGET_TYPES and scope_changed):
             state, _ = CollectionTargetState.objects.get_or_create(source_target=target)
             state.full_verified = False
             state.full_verified_at = None
