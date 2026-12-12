@@ -1,11 +1,12 @@
 from datetime import date
+from unittest.mock import patch
 from uuid import uuid4
 
 from django.contrib.auth import get_user_model
 from rest_framework.test import APIClient
 
 from apps.accounts.models import UserPagePreference
-from apps.assistant.orchestrator import _apply_time_filters, _time_context
+from apps.assistant.orchestrator import _apply_time_filters, _month_ranges, _time_context
 from apps.assistant.serializers import AssistantChatRequestSerializer
 from apps.assistant.tools import ProductOverviewInput, _params
 
@@ -63,3 +64,14 @@ def test_all_history_without_records_has_valid_bounds(db: object) -> None:
     assert isinstance(params["start_date"], date)
     assert params["start_date"] <= params["end_date"]
     assert "all_time" not in params
+
+
+def test_calendar_ranges() -> None:
+    with patch("apps.assistant.orchestrator.timezone.localdate", return_value=date(2026, 12, 12)):
+        assert _time_context("上个月的问题")[1] == {"start_date": "2026-11-01", "end_date": "2026-11-30"}
+        assert _time_context("最近7天")[1] == {"start_date": "2026-12-06", "end_date": "2026-12-12"}
+        assert _time_context("2026-10-01 至 2026-10-29")[1] == {"start_date": "2026-10-01", "end_date": "2026-10-29"}
+        assert _month_ranges("对比今年10月和11月") == [
+            {"start_date": "2026-10-01", "end_date": "2026-10-31"},
+            {"start_date": "2026-11-01", "end_date": "2026-11-30"},
+        ]

@@ -312,7 +312,14 @@ onMounted(loadBase)
               :closable="false"
             />
             <el-tag v-if="item.status === 'CANCELLED'" type="info">已停止生成</el-tag>
-            <AssistantToolResult :result="item.tool_result || {}" />
+            <template v-if="Array.isArray(item.tool_result?.results)">
+              <AssistantToolResult
+                v-for="(entry, index) in item.tool_result.results"
+                :key="index"
+                :result="entry.result"
+              />
+            </template>
+            <AssistantToolResult v-else :result="item.tool_result || {}" />
             <AssistantEvidence :items="item.evidence" />
             <small v-if="item.role === 'ASSISTANT' && item.model_name_snapshot"
               >{{ item.model_name_snapshot

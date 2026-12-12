@@ -26,7 +26,7 @@ function productMetric(row: Row, name: string): unknown {
 </script>
 
 <template>
-  <section v-if="overview || products.length || posts.length" class="tool-result">
+  <section v-if="overview || products.length || posts.length || meta.scope_note" class="tool-result">
     <div v-if="overview" class="metric-grid">
       <div>
         <span>原始反馈</span><strong>{{ overview.raw_feedback ?? 0 }}</strong>
@@ -59,6 +59,9 @@ function productMetric(row: Row, name: string): unknown {
       已检索 {{ posts.length }} 个真实帖子
       <span v-if="meta.vector_status"> · 向量检索：{{ meta.vector_status }}</span>
     </div>
+    <p v-if="meta.start_date && meta.end_date" class="scope">
+      时间范围：{{ meta.start_date }} 至 {{ meta.end_date }} · 样本量：{{ meta.sample_size ?? 0 }}
+    </p>
     <p v-if="meta.scope_note" class="scope">统计口径：{{ meta.scope_note }}</p>
   </section>
 </template>

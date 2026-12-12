@@ -252,7 +252,7 @@ def test_rag_status_api_reports_counts(
         ("搜索信号相关帖子", "query_posts"),
         ("查找导航反馈原文", "query_posts"),
         ("最近七天问题趋势", "get_issue_trends"),
-        ("两个产品对比", "compare_products"),
+        ("两个产品对比", "list_products"),
         ("有哪些严重问题", "get_issue_statistics"),
         ("总结产品概况", "get_product_overview"),
     ],

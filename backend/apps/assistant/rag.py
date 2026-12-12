@@ -170,9 +170,15 @@ def _scoped_documents(
     if source_id:
         queryset = queryset.filter(source_id=source_id)
     if start_date:
-        queryset = queryset.filter(review__published_at__date__gte=start_date)
+        queryset = queryset.filter(
+            Q(review__published_at__date__gte=start_date)
+            | Q(review__published_at__isnull=True, review__collected_at__date__gte=start_date)
+        )
     if end_date:
-        queryset = queryset.filter(review__published_at__date__lte=end_date)
+        queryset = queryset.filter(
+            Q(review__published_at__date__lte=end_date)
+            | Q(review__published_at__isnull=True, review__collected_at__date__lte=end_date)
+        )
     if tags:
         queryset = queryset.filter(
             Q(review__structured_analyses__aspects__aspect_code__in=tags)
