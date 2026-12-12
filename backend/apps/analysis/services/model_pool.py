@@ -398,7 +398,7 @@ def refresh_batch(batch_id: int, token: str) -> str:
                 .filter(Q(cooldown_until__isnull=True) | Q(cooldown_until__lte=timezone.now()))
                 .exists()
             )
-            values["error_message"] = "" if available else "全部模型暂不可用，等待自动恢复"
+            values["error_message"] = "" if available else "全部模型暂不可用; 等待自动恢复"
         else:
             values["error_message"] = ""
     AnalysisBatch.objects.filter(pk=batch_id, pool_dispatch_token=token).update(**values)

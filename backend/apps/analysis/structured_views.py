@@ -19,7 +19,6 @@ from rest_framework.response import Response
 from rest_framework.viewsets import ReadOnlyModelViewSet, ViewSet
 
 from apps.accounts.ai_service import get_user_ai_provider
-from apps.analysis.services.model_pool import member_status_rows, pool_configured, prepare_pool_batch
 from apps.accounts.permissions import IsAnalystOrAdministrator
 from apps.analysis.models import (
     AnalysisBatch,
@@ -31,6 +30,7 @@ from apps.analysis.models import (
     StructuredManualDisposition,
     StructuredRunStatus,
 )
+from apps.analysis.services.model_pool import member_status_rows, pool_configured, prepare_pool_batch
 from apps.analysis.structured_serializers import (
     AnalysisRunSerializer,
     OpinionAspectSerializer,

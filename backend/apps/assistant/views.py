@@ -21,6 +21,8 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from apps.accounts.permissions import IsAdministrator
+from apps.analysis.models import StructuredPoolMember
+from apps.analysis.services.model_pool import member_status_rows
 from apps.assistant.models import (
     AssistantConversation,
     AssistantMessage,
@@ -33,8 +35,6 @@ from apps.assistant.models import (
     RagIndexRunStatus,
 )
 from apps.assistant.orchestrator import AssistantOrchestrator, prepare_chat, settings_from_profile
-from apps.analysis.models import StructuredPoolMember
-from apps.analysis.services.model_pool import member_status_rows
 from apps.assistant.providers import AssistantProviderClient
 from apps.assistant.renderers import EventStreamRenderer
 from apps.assistant.security import validate_ai_endpoint
