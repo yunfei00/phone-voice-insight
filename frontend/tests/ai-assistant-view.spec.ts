@@ -159,17 +159,18 @@ describe('AI 智能助手工作台', () => {
     })
   })
 
-  it('加载会话、模型和筛选器', async () => {
+  it('加载会话和可编辑的驾驶舱提问', async () => {
     const { app, container } = mount()
     await flush()
     expect(container.textContent).toContain('AI 智能助手')
     expect(container.textContent).toContain('信号问题')
-    expect(container.textContent).toContain('荣耀 Power2')
+    expect(container.querySelector('textarea')?.value).toContain('荣耀 Power2')
+    expect(container.querySelector('.assistant-filters')).toBeNull()
     expect(container.textContent).toContain('测试模型')
     app.unmount()
   })
 
-  it('发送问题时携带驾驶舱筛选并展示流式证据', async () => {
+  it('发送自然语言问题，不携带隐藏筛选并展示流式证据', async () => {
     const { app, container } = mount()
     await flush()
     const textarea = container.querySelector('textarea') as HTMLTextAreaElement
@@ -185,13 +186,14 @@ describe('AI 智能助手工作台', () => {
       'conversation-1',
       expect.objectContaining({
         content: '最近有哪些主要问题？',
-        product_id: 1,
-        start_date: '2026-10-01',
-        end_date: '2026-10-29',
       }),
       expect.any(Function),
       expect.any(AbortSignal),
     )
+    const payload = vi.mocked(streamAssistantChat).mock.calls.at(-1)?.[1]
+    expect(payload).not.toHaveProperty('product_id')
+    expect(payload).not.toHaveProperty('start_date')
+    expect(payload).not.toHaveProperty('end_date')
     expect(container.textContent).toContain('主要问题是信号')
     expect(container.textContent).toContain('地下车库信号不稳定')
     expect(container.textContent).toContain('原始反馈')

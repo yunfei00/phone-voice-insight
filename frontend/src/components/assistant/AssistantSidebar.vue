@@ -44,6 +44,8 @@ const emit = defineEmits<{
 .conversation-sidebar {
   display: flex;
   min-width: 0;
+  min-height: 0;
+  overflow: hidden;
   flex-direction: column;
   border-right: 1px solid #29435c;
   background: #0a192a;
@@ -95,6 +97,15 @@ const emit = defineEmits<{
   top: 12px;
   right: 8px;
   display: none;
+}
+@media (max-width: 900px) {
+  .new-chat {
+    margin: 6px 10px;
+    flex-shrink: 0;
+  }
+  .conversation-list {
+    padding-bottom: 4px;
+  }
 }
 .conversation-item:hover .conversation-actions,
 .conversation-item.active .conversation-actions {

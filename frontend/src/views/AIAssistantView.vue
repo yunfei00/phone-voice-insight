@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { ChatDotRound, Clock } from '@element-plus/icons-vue'
+import { ChatDotRound } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
 import {
@@ -9,8 +9,6 @@ import {
   createAssistantConversation,
   deleteAssistantConversation,
   getAssistantConversations,
-  getPagePreference,
-  savePagePreference,
   getAssistantMessages,
   getProducts,
   getSources,
@@ -22,19 +20,15 @@ import AssistantEvidence from '@/components/assistant/AssistantEvidence.vue'
 import AssistantMarkdown from '@/components/assistant/AssistantMarkdown.vue'
 import AssistantSidebar from '@/components/assistant/AssistantSidebar.vue'
 import AssistantToolResult from '@/components/assistant/AssistantToolResult.vue'
-import type { AssistantConversation, AssistantMessage, DataSource, Product } from '@/types/api'
+import type { AssistantConversation, AssistantMessage } from '@/types/api'
 
 const route = useRoute()
 const conversations = ref<AssistantConversation[]>([])
 const activeId = ref('')
 const messages = ref<AssistantMessage[]>([])
-const products = ref<Product[]>([])
-const sources = ref<DataSource[]>([])
-const productId = ref<number>()
-const sourceId = ref<number>()
-const dateRange = ref<[string, string]>()
 const draft = ref('')
 const loading = ref(false)
+const loadError = ref('')
 const messagesLoading = ref(false)
 const generating = ref(false)
 const currentStage = ref('')
@@ -47,7 +41,7 @@ const activeConversation = computed(() =>
 const quickQuestions = [
   '最近七天新增了哪些问题？',
   '哪些问题值得重点关注？',
-  '给我总结当前产品的主要用户声音。',
+  '给我总结荣耀 Power 的主要用户声音。',
   '荣耀 Power 和荣耀 Power2 哪个用户反馈更好？',
 ]
 
@@ -58,38 +52,36 @@ function queryString(name: string): string | undefined {
 
 async function loadBase() {
   loading.value = true
+  loadError.value = ''
   try {
-    const [conversationData, productData, sourceData] = await Promise.all([
-      getAssistantConversations(),
-      getProducts({ page_size: 100 }),
-      getSources({ page_size: 100 }),
-    ])
+    const conversationData = await getAssistantConversations()
     conversations.value = conversationData
-    products.value = productData.results
-    sources.value = sourceData.results
-    let saved: Record<string, unknown> = {}
-    try {
-      saved = await getPagePreference('ai-assistant')
-    } catch {
-      /* optional */
+    // Dashboard navigation is an editable prompt, never a persistent hidden filter.
+    const product = queryString('product_id')
+    const source = queryString('source_id')
+    const start = queryString('start_date')
+    const end = queryString('end_date')
+    const scope: string[] = []
+    if (product) {
+      const data = await getProducts({ page_size: 100 }).catch(() => null)
+      const name = data?.results.find((item) => item.id === Number(product))?.name
+      if (name) scope.push(name)
     }
-    const chosenProduct = queryString('product_id') ?? saved.product_id
-    const chosenSource = queryString('source_id') ?? saved.source_id
-    productId.value =
-      chosenProduct && products.value.some((p) => p.id === Number(chosenProduct))
-        ? Number(chosenProduct)
-        : undefined
-    sourceId.value =
-      chosenSource && sources.value.some((p) => p.id === Number(chosenSource))
-        ? Number(chosenSource)
-        : undefined
-    const start = queryString('start_date') ?? saved.start_date
-    const end = queryString('end_date') ?? saved.end_date
-    if (typeof start === 'string' && typeof end === 'string' && start && end)
-      dateRange.value = [start, end]
-    if (queryString('question')) draft.value = queryString('question') || ''
+    if (source) {
+      const data = await getSources({ page_size: 100 }).catch(() => null)
+      const name = data?.results.find((item) => item.id === Number(source))?.name
+      if (name) scope.push(name)
+    }
+    if (start === 'all') scope.push('全部历史')
+    else if (start && end && /^\d{4}-\d{2}-\d{2}$/.test(start) && /^\d{4}-\d{2}-\d{2}$/.test(end))
+      scope.push(`${start} 至 ${end}`)
+    const question = queryString('question')
+    if (question || scope.length)
+      draft.value = [scope.join('，'), question || '请分析主要用户反馈'].filter(Boolean).join('，')
     if (conversationData.length) await selectConversation(conversationData[0].id)
     else await newConversation()
+  } catch (error) {
+    loadError.value = error instanceof Error ? error.message : '会话加载失败，请重试'
   } finally {
     loading.value = false
   }
@@ -103,7 +95,7 @@ async function newConversation() {
   const item = await createAssistantConversation({
     title: '新对话',
     use_default_model: true,
-    context: { product_id: productId.value, source_id: sourceId.value },
+    context: {},
   })
   conversations.value.unshift(item)
   await selectConversation(item.id)
@@ -196,10 +188,6 @@ async function send() {
       {
         request_id: requestId,
         content,
-        product_id: productId.value,
-        source_id: sourceId.value,
-        start_date: dateRange.value?.[0],
-        end_date: dateRange.value?.[1],
       },
       (event) => {
         if (event.type === 'status') currentStage.value = event.label || ''
@@ -264,14 +252,6 @@ function useQuestion(question: string) {
   draft.value = question
 }
 
-watch([productId, sourceId, dateRange], () => {
-  void savePagePreference('ai-assistant', {
-    product_id: productId.value ?? null,
-    source_id: sourceId.value ?? null,
-    start_date: dateRange.value?.[0] ?? '',
-    end_date: dateRange.value?.[1] ?? '',
-  }).catch(() => undefined)
-})
 onMounted(loadBase)
 </script>
 
@@ -295,27 +275,11 @@ onMounted(loadBase)
           <p>基于真实用户声音数据回答，统计结论均可追溯</p>
         </div>
       </header>
-      <section class="assistant-filters">
-        <el-select v-model="productId" clearable placeholder="全部产品"
-          ><el-option v-for="item in products" :key="item.id" :label="item.name" :value="item.id"
-        /></el-select>
-        <el-select v-model="sourceId" clearable placeholder="全部来源"
-          ><el-option v-for="item in sources" :key="item.id" :label="item.name" :value="item.id"
-        /></el-select>
-        <el-date-picker
-          v-model="dateRange"
-          type="daterange"
-          value-format="YYYY-MM-DD"
-          range-separator="至"
-          start-placeholder="开始日期"
-          end-placeholder="结束日期"
-        />
-        <span class="scope-note"
-          ><el-icon><Clock /></el-icon>未选择时间时默认最近 30 天</span
-        >
-      </section>
       <section ref="chatScroll" class="chat-scroll" v-loading="messagesLoading">
-        <div v-if="!messages.length && !messagesLoading" class="empty-chat">
+        <el-alert v-if="loadError" :title="loadError" type="error" :closable="false">
+          <el-button text @click="loadBase">重新加载</el-button>
+        </el-alert>
+        <div v-else-if="!messages.length && !messagesLoading" class="empty-chat">
           <div class="assistant-orb">
             <el-icon><ChatDotRound /></el-icon>
           </div>
@@ -377,8 +341,9 @@ onMounted(loadBase)
 .assistant-page {
   display: grid;
   grid-template-columns: 270px minmax(0, 1fr);
-  height: calc(100dvh - 120px);
-  min-height: 360px;
+  height: 100%;
+  min-height: 0;
+  grid-template-rows: minmax(0, 1fr);
   overflow: hidden;
   border: 1px solid #29435c;
   border-radius: 14px;
@@ -389,6 +354,7 @@ onMounted(loadBase)
   display: flex;
   min-height: 0;
   min-width: 0;
+  overflow: hidden;
   flex-direction: column;
 }
 .assistant-workspace > :not(.chat-scroll) {
@@ -419,24 +385,6 @@ onMounted(loadBase)
   color: #96adc6;
   font-size: 13px;
 }
-.assistant-filters {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  padding: 10px 22px;
-  border-bottom: 1px solid #29435c;
-  background: #0a192a;
-}
-.assistant-filters .el-select {
-  width: 170px;
-}
-.scope-note {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: #96adc6;
-  font-size: 12px;
-}
 .execution-stage {
   display: flex;
   align-items: center;
@@ -466,6 +414,7 @@ onMounted(loadBase)
 .chat-scroll {
   min-height: 0;
   flex: 1 1 0;
+  box-sizing: border-box;
   overflow-y: auto;
   overflow-x: hidden;
   overscroll-behavior: contain;
@@ -578,12 +527,13 @@ onMounted(loadBase)
 @media (max-width: 900px) {
   .assistant-page {
     grid-template-columns: 1fr;
-    height: calc(100dvh - 90px);
-    min-height: 360px;
+    grid-template-rows: minmax(0, 100px) minmax(0, 1fr);
+    height: 100%;
+    min-height: 0;
     overflow: hidden;
   }
   .assistant-page :deep(.conversation-sidebar) {
-    max-height: 140px;
+    max-height: 100px;
     flex-shrink: 0;
     border-right: 0;
     border-bottom: 1px solid #29435c;
@@ -591,17 +541,26 @@ onMounted(loadBase)
   .assistant-workspace {
     min-height: 0;
   }
-  .assistant-header,
-  .assistant-filters {
-    align-items: stretch;
-    flex-direction: column;
-  }
-  .assistant-filters .el-select,
-  .assistant-filters :deep(.el-date-editor) {
-    width: 100%;
+  .assistant-header {
+    padding: 12px;
   }
   .chat-scroll {
     padding: 18px 12px;
+  }
+}
+@media (max-height: 520px) {
+  .assistant-header p,
+  .quick-row {
+    display: none;
+  }
+  .assistant-header {
+    padding: 8px 12px;
+  }
+  .assistant-page :deep(.composer) {
+    padding: 8px;
+  }
+  .assistant-page {
+    min-height: 300px;
   }
 }
 @media (max-width: 560px) {
@@ -609,7 +568,7 @@ onMounted(loadBase)
     grid-template-columns: 1fr;
   }
   .assistant-header {
-    padding: 14px;
+    padding: 10px;
   }
 }
 </style>
