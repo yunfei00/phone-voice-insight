@@ -206,10 +206,30 @@ class CollectionTaskViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin
                 return Response({"detail": "仅管理员可重新执行历史任务"}, status=status.HTTP_403_FORBIDDEN)
             if task.status == CollectionStatus.SUCCESS and task.last_checkpoint.get("historical_backfill"):
                 return Response({"detail": "请创建新的历史补采任务"}, status=status.HTTP_409_CONFLICT)
+            if task.status == CollectionStatus.CANCELLED:
+                target = task.source_target
+                state = CollectionTargetState.objects.filter(source_target=target).first()
+                from apps.sources.services.target_validation import target_url_hash
+
+                if (
+                    target.source.code != "HONOR_CLUB"
+                    or (task.task_type != CollectionTaskType.FULL and target.product_id is not None)
+                    or task.last_checkpoint.get("historical_backfill")
+                    or task.last_checkpoint.get("phase") not in {"discovery", "collection", "retry", "verification"}
+                    or not task.discovered_threads.exists()
+                    or not target.is_active
+                    or not target.source.is_active
+                    or target.validation_status != "VALID"
+                    or target.validated_url_hash != target_url_hash(target.target_url)
+                    or (state is not None and state.last_error.startswith("采集入口配置已变更"))
+                    or target.collection_tasks.filter(
+                        task_type=task.task_type, status=CollectionStatus.SUCCESS, created_at__gt=task.created_at
+                    ).exists()
+                ):
+                    return Response({"detail": "该历史任务不具备安全续采条件"}, status=status.HTTP_409_CONFLICT)
             if task.status in {
                 CollectionStatus.RUNNING,
                 CollectionStatus.PAUSED,
-                CollectionStatus.CANCELLED,
                 CollectionStatus.STOPPING,
             }:
                 return Response(
@@ -229,7 +249,17 @@ class CollectionTaskViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin
                 )
             if task.status != CollectionStatus.PENDING:
                 previous_status = task.status
-                task.transition_to(CollectionStatus.PENDING)
+                if previous_status == CollectionStatus.CANCELLED:
+                    task.status = CollectionStatus.PENDING
+                    task.trigger_type = CollectionTriggerType.RECOVERY
+                    task.finished_at = None
+                    task.execution_token = None
+                    task.heartbeat_at = None
+                    task.dispatch_token = None
+                    task.dispatched_at = None
+                    task.waiting_reason = "等待从历史检查点恢复"
+                else:
+                    task.transition_to(CollectionStatus.PENDING)
                 task.error_message = ""
                 if previous_status == CollectionStatus.SUCCESS:
                     task.last_checkpoint = {}
@@ -238,7 +268,21 @@ class CollectionTaskViewSet(CreateModelMixin, ListModelMixin, RetrieveModelMixin
                         status=DiscoveryStatus.PENDING, attempts=0, last_error=""
                     )
                     task.last_checkpoint = {**task.last_checkpoint, "phase": "collection", "completed": False}
-                task.save(update_fields=("status", "error_message", "last_checkpoint", "updated_at"))
+                task.save(
+                    update_fields=(
+                        "status",
+                        "error_message",
+                        "last_checkpoint",
+                        "trigger_type",
+                        "finished_at",
+                        "execution_token",
+                        "heartbeat_at",
+                        "dispatch_token",
+                        "dispatched_at",
+                        "waiting_reason",
+                        "updated_at",
+                    )
+                )
 
         async_result = enqueue_collection_task(task.id, force=True)
         return Response(
