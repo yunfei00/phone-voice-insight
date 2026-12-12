@@ -415,9 +415,7 @@ def test_complete_old_thread_skips_network_but_new_reply_is_collected(
 
 @pytest.mark.django_db
 @override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=True)
-def test_shared_complete_thread_with_pending_identity_reuses_saved_content(
-    product: Product, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_shared_complete_thread_with_pending_identity_reuses_saved_content(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         "apps.collection.services.honor_full.shutil.disk_usage",
         lambda _: SimpleNamespace(free=20 * 1024**3, used=40 * 1024**3, total=60 * 1024**3),
