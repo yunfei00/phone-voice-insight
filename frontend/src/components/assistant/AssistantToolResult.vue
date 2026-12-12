@@ -60,8 +60,9 @@ function productMetric(row: Row, name: string): unknown {
       <span v-if="meta.vector_status"> · 向量检索：{{ meta.vector_status }}</span>
     </div>
     <p v-if="meta.start_date && meta.end_date" class="scope">
-      时间范围：{{ meta.start_date }} 至 {{ meta.end_date }} · 样本量：{{ meta.sample_size ?? 0 }}
+      时间范围：{{ meta.start_date }} 至 {{ meta.end_date }}
     </p>
+    <p v-if="meta.sample_size !== undefined" class="scope">样本量：{{ meta.sample_size }}</p>
     <p v-if="meta.scope_note" class="scope">统计口径：{{ meta.scope_note }}</p>
   </section>
 </template>

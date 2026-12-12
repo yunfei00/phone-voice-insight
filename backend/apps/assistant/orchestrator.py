@@ -264,9 +264,9 @@ class AssistantOrchestrator:
                     mode = "validated_fallback"
                     result = execute_tool(tool_name, tool_arguments)
                 for item in _extract_evidence(result):
-                    key = (item.get("review_id"), item.get("source_url"))
-                    if key not in seen and len(evidence) < 40:
-                        seen.add(key)
+                    evidence_key = (item.get("review_id"), item.get("source_url"))
+                    if evidence_key not in seen and len(evidence) < 40:
+                        seen.add(evidence_key)
                         evidence.append(item)
                 results.append({"tool": tool_name, "result": result})
                 trace.append(
