@@ -47,9 +47,10 @@ QUALITY_ERRORS = {"STRUCTURED_VALIDATION_FAILED", "AI_EMPTY_RESPONSE", "POOL_ITE
 
 
 def pool_configured() -> bool:
-    return StructuredPoolMember.objects.filter(enabled=True).exists() or AssistantModelSelection.objects.filter(
-        slot="structured-pool"
-    ).exists()
+    return (
+        StructuredPoolMember.objects.filter(enabled=True).exists()
+        or AssistantModelSelection.objects.filter(slot="structured-pool").exists()
+    )
 
 
 @transaction.atomic
