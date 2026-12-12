@@ -1,0 +1,22 @@
+name: Pool formatting diagnostic
+on:
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  formatter-diff:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - working-directory: frontend
+        run: npm ci
+      - working-directory: frontend
+        run: |
+          npx prettier --write src/api/index.ts src/components/StructuredModelPoolStatus.vue src/views/AISettingsView.vue src/views/AITasksView.vue src/views/CollectionTasksView.vue src/views/StructuredAnalysisView.vue
+          git diff --no-color
