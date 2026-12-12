@@ -48,7 +48,7 @@ const sharedRows = computed(() =>
 const sharedBusy = ref<number | null>(null)
 const sharedEdit = ref<SourceTarget | null>(null)
 const sharedEditVisible = ref(false)
-const sharedForm = reactive({ start: '', end: '', sort: 'dateline', priorities: '' })
+const sharedForm = reactive({ start: '', end: '', sort: 'dateline', priorities: '', interval: 3 })
 const testResult = ref<Awaited<ReturnType<typeof testSharedSourceTarget>> | null>(null)
 const testVisible = ref(false)
 const testDnsStatus = computed(() => {
@@ -68,6 +68,7 @@ const validationLabels = { UNVERIFIED: '待验证', VALID: '验证通过', INVAL
 function openSharedEdit(entry: SourceTarget): void {
   sharedEdit.value = entry
   const config = entry.config_json || {}
+  sharedForm.interval = Math.max(3, Number(config.request_interval_seconds) || 3)
   sharedForm.start = String(config.start_date || '')
   sharedForm.end = String(config.end_date || '')
   sharedForm.sort = entry.target_url.includes('filter=lastpost') ? 'lastpost' : 'dateline'
@@ -84,6 +85,10 @@ async function saveSharedEdit(): Promise<void> {
     ElMessage.warning('开始日期不能晚于截止日期')
     return
   }
+  if (!Number.isInteger(sharedForm.interval) || sharedForm.interval < 3 || sharedForm.interval > 60) {
+    ElMessage.warning('采集间隔必须为 3 至 60 秒的整数')
+    return
+  }
   const priorities = sharedForm.priorities.split(/[,，\s]+/).filter(Boolean)
   if (priorities.length > 20 || priorities.some((value) => !/^\d+$/.test(value))) {
     ElMessage.warning('分类 ID 必须为数字，最多 20 个')
@@ -92,15 +97,24 @@ async function saveSharedEdit(): Promise<void> {
   sharedBusy.value = entry.id
   try {
     const url = new URL(entry.target_url)
-    url.searchParams.set('filter', sharedForm.sort)
+    const currentSort = url.searchParams.get('filter') === 'lastpost' ? 'lastpost' : 'dateline'
+    const config = { ...entry.config_json, request_interval_seconds: sharedForm.interval }
+    if (sharedForm.start !== String(entry.config_json?.start_date || '')) {
+      config.start_date = sharedForm.start || null
+    }
+    if (sharedForm.end !== String(entry.config_json?.end_date || '')) {
+      config.end_date = sharedForm.end || null
+    }
+    const currentPriorities = Array.isArray(entry.config_json?.category_priority)
+      ? entry.config_json.category_priority.map(String)
+      : []
+    if (JSON.stringify(priorities) !== JSON.stringify(currentPriorities)) {
+      config.category_priority = priorities
+    }
+    if (currentSort !== sharedForm.sort) url.searchParams.set('filter', sharedForm.sort)
     await updateSourceTarget(entry.id, {
-      target_url: url.toString(),
-      config_json: {
-        ...entry.config_json,
-        start_date: sharedForm.start || null,
-        end_date: sharedForm.end || null,
-        category_priority: priorities,
-      },
+      target_url: currentSort === sharedForm.sort ? entry.target_url : url.toString(),
+      config_json: config,
     })
     sharedEditVisible.value = false
     ElMessage.success('共享入口配置已保存')
@@ -796,6 +810,7 @@ onUnmounted(stopPolling)
         <p class="shared-note">
           {{ entry.config_json?.start_date || '不限开始日期' }} 至
           {{ entry.config_json?.end_date || '不限截止日期' }}
+          · 采集间隔 {{ entry.config_json?.request_interval_seconds ?? 3 }} 秒
           <span v-if="entry.validated_at"> · 最近测试 {{ formatTime(entry.validated_at) }}</span>
         </p>
         <p v-if="!entry.collection_authorized" class="shared-note">
@@ -944,6 +959,11 @@ onUnmounted(stopPolling)
             <el-option label="最新发帖" value="dateline" />
             <el-option label="最新回复" value="lastpost" />
           </el-select>
+        </el-form-item>
+        <el-form-item label="采集间隔">
+          <el-input-number v-model="sharedForm.interval" :min="3" :max="60" :step="1" :precision="0" />
+          <span style="margin-left: 8px">秒</span>
+          <div class="shared-note">相邻网页请求的最小间隔，默认 3 秒；运行中修改在下一分块生效。</div>
         </el-form-item>
         <el-form-item label="优先分类 ID">
           <el-input v-model="sharedForm.priorities" placeholder="可选，多个数字 ID 用逗号分隔" />
