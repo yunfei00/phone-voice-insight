@@ -286,6 +286,9 @@ class PagePreferenceView(APIView):
         if page_key not in self.allowed:
             return Response({"detail": "Unknown page"}, status=404)
         row = UserPagePreference.objects.filter(user=cast(DjangoUser, request.user), page_key=page_key).first()
+        if row and page_key == "ai-assistant" and row.settings:
+            row.settings = {}
+            row.save(update_fields=("settings", "updated_at"))
         return Response(row.settings if row else {})
 
     def put(self, request: Request, page_key: str) -> Response:
@@ -294,6 +297,9 @@ class PagePreferenceView(APIView):
         if not isinstance(request.data, dict) or set(request.data) - self.allowed[page_key]:
             return Response({"detail": "Invalid preference fields"}, status=400)
         data = dict(request.data)
+        if page_key == "ai-assistant":
+            # Older clients may still send date preferences; never persist them.
+            data = {}
         for key in ("product_id", "source_id"):
             if key in data and data[key] is not None and (type(data[key]) is not int or data[key] <= 0):
                 return Response({key: ["Invalid identifier"]}, status=400)

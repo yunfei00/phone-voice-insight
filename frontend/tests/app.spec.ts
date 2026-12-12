@@ -3,12 +3,18 @@ import ElementPlus from 'element-plus'
 import { createApp, nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-import { getSources, testSharedSourceTarget } from '@/api'
+import {
+  getAssistantConversations,
+  getPagePreference,
+  getSources,
+  streamAssistantChat,
+  testSharedSourceTarget,
+} from '@/api'
 import App from '@/App.vue'
 import router from '@/router'
 import { useAuthStore } from '@/stores/auth'
 import { pinia } from '@/stores/pinia'
-import type { SourceTarget } from '@/types/api'
+import type { AssistantConversation, SourceTarget } from '@/types/api'
 
 vi.mock('@/api', () => ({
   getHealth: vi.fn().mockResolvedValue({
@@ -64,6 +70,11 @@ vi.mock('@/api', () => ({
   getCollectionTasks: vi.fn().mockResolvedValue({ count: 0, results: [] }),
   getCollectionTargets: vi.fn().mockResolvedValue({ count: 0, results: [] }),
   testSharedSourceTarget: vi.fn(),
+  getAssistantConversations: vi.fn().mockResolvedValue([]),
+  getAssistantMessages: vi.fn().mockResolvedValue([]),
+  getPagePreference: vi.fn().mockResolvedValue({}),
+  savePagePreference: vi.fn().mockResolvedValue(undefined),
+  streamAssistantChat: vi.fn().mockResolvedValue(undefined),
   getAnalysisSummary: vi.fn().mockResolvedValue({
     eligible_corpus: 98,
     analyzed_reviews: 20,
@@ -343,6 +354,48 @@ describe('App', () => {
       expect(document.body.textContent).toContain('AUTHORIZATION_REQUIRED')
       expect(document.body.textContent).toContain('未执行：采集授权尚未配置')
       expect(document.body.textContent).toContain('解析成功')
+    } finally {
+      app.unmount()
+    }
+  })
+
+  it('助手忽略历史非法日期偏好并可直接发送自然语言提问', async () => {
+    const conversation: AssistantConversation = {
+      id: 'conversation-test',
+      title: '新对话',
+      model_profile: null,
+      use_default_model: true,
+      model_display: '测试模型',
+      status: 'IDLE',
+      context: {},
+      last_message_at: null,
+      message_count: 0,
+      created_at: '2026-12-10T00:00:00Z',
+      updated_at: '2026-12-10T00:00:00Z',
+    }
+    vi.mocked(getAssistantConversations).mockResolvedValue([conversation])
+    vi.mocked(getPagePreference).mockResolvedValueOnce({ start_date: 'all', end_date: 'invalid' })
+    const { app, container } = await mountApp('/ai-assistant', 'ANALYST')
+    try {
+      expect(container.querySelector('.assistant-shell')).not.toBeNull()
+      expect(container.querySelector('.assistant-filters .el-date-editor')).toBeNull()
+      const input = container.querySelector<HTMLTextAreaElement>('.composer textarea')
+      expect(input?.disabled).toBe(false)
+      expect(input).not.toBeNull()
+      if (!input) throw new Error('缺少聊天输入框')
+      input.value = '最近7天有哪些问题？'
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+      await nextTick()
+      const send = container.querySelector<HTMLButtonElement>('.composer button')
+      expect(send?.disabled).toBe(false)
+      send?.click()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      await nextTick()
+      expect(streamAssistantChat).toHaveBeenCalled()
+      const payload = vi.mocked(streamAssistantChat).mock.calls.at(-1)?.[1]
+      expect(payload?.content).toBe('最近7天有哪些问题？')
+      expect(payload).not.toHaveProperty('start_date')
+      expect(payload).not.toHaveProperty('end_date')
     } finally {
       app.unmount()
     }

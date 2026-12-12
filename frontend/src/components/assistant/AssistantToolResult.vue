@@ -19,6 +19,15 @@ const meta = computed<Row>(() =>
   props.result.meta && typeof props.result.meta === 'object' ? (props.result.meta as Row) : {},
 )
 
+const hasResult = computed(
+  () => overview.value || products.value.length || posts.value.length || meta.value.scope_note,
+)
+const dateRange = computed(() =>
+  meta.value.start_date && meta.value.end_date
+    ? `时间范围：${meta.value.start_date} 至 ${meta.value.end_date}`
+    : '',
+)
+
 function productMetric(row: Row, name: string): unknown {
   const value = row.overview
   return value && typeof value === 'object' ? (value as Row)[name] : undefined
@@ -26,7 +35,7 @@ function productMetric(row: Row, name: string): unknown {
 </script>
 
 <template>
-  <section v-if="overview || products.length || posts.length" class="tool-result">
+  <section v-if="hasResult" class="tool-result">
     <div v-if="overview" class="metric-grid">
       <div>
         <span>原始反馈</span><strong>{{ overview.raw_feedback ?? 0 }}</strong>
@@ -59,6 +68,8 @@ function productMetric(row: Row, name: string): unknown {
       已检索 {{ posts.length }} 个真实帖子
       <span v-if="meta.vector_status"> · 向量检索：{{ meta.vector_status }}</span>
     </div>
+    <p v-if="dateRange" class="scope">{{ dateRange }}</p>
+    <p v-if="meta.sample_size !== undefined" class="scope">样本量：{{ meta.sample_size }}</p>
     <p v-if="meta.scope_note" class="scope">统计口径：{{ meta.scope_note }}</p>
   </section>
 </template>

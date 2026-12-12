@@ -11,6 +11,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
 from pydantic import ValidationError
@@ -542,3 +543,45 @@ def test_native_tool_plan_is_strictly_validated(api_client: APIClient) -> None:
     message = conversation.messages.filter(role="ASSISTANT").get()
     assert message.tool_trace[0]["mode"] == "native_tool_call"
     assert message.tool_trace[0]["tool"] == "get_product_overview"
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_assistant_queries_two_calendar_periods(api_client: APIClient) -> None:
+    cache.clear()
+    user = current_user(api_client)
+    profile = create_profile(user)
+    conversation = create_conversation(user, profile)
+    response = api_client.post(
+        f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+        {"request_id": str(uuid.uuid4()), "content": "对比2026年10月和11月的主要问题"},
+        format="json",
+    )
+    assert response.status_code == 200
+    assert consume_sse(response)[-1]["type"] == "done"
+    message = conversation.messages.filter(role="ASSISTANT").get()
+    assert len(message.tool_trace) == 2
+    assert message.tool_trace[0]["arguments"]["start_date"] == "2026-10-01"
+    assert message.tool_trace[1]["arguments"]["start_date"] == "2026-11-01"
+    assert len(message.tool_result["results"]) == 2
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_assistant_keeps_multiple_native_tool_results(api_client: APIClient) -> None:
+    cache.clear()
+    user = current_user(api_client)
+    profile = create_profile(user)
+    conversation = create_conversation(user, profile)
+    with patch(
+        "apps.assistant.providers.AssistantProviderClient.plan_with_tools",
+        return_value=[("get_product_overview", {}), ("get_issue_statistics", {})],
+    ):
+        response = api_client.post(
+            f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+            {"request_id": str(uuid.uuid4()), "content": "总结概况及主要问题"},
+            format="json",
+        )
+        assert response.status_code == 200
+        assert consume_sse(response)[-1]["type"] == "done"
+    message = conversation.messages.filter(role="ASSISTANT").get()
+    assert len(message.tool_trace) == 2
+    assert len(message.tool_result["results"]) == 2

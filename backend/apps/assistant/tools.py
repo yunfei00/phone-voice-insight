@@ -7,7 +7,8 @@ from datetime import date
 from typing import Any, Literal
 
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db.models import Count, Q
+from django.db.models import Count, Max, Min, Q
+from django.db.models.functions import Coalesce
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from langchain_core.tools import StructuredTool
@@ -35,9 +36,12 @@ class ToolInput(BaseModel):
     source_id: int | None = Field(default=None, ge=1)
     start_date: date | None = None
     end_date: date | None = None
+    all_time: bool = False
 
     @model_validator(mode="after")
     def validate_dates(self) -> ToolInput:
+        if self.all_time:
+            self.start_date = self.end_date = None
         if self.start_date and self.end_date and self.start_date > self.end_date:
             raise ValueError("开始日期不能晚于结束日期")
         return self
@@ -123,7 +127,25 @@ TOOL_DESCRIPTIONS = {
 
 
 def _params(value: ToolInput) -> dict[str, Any]:
-    return {key: item for key, item in value.model_dump().items() if item not in (None, "")}
+    params = {key: item for key, item in value.model_dump().items() if item not in (None, "")}
+    if params.pop("all_time", False) or not (value.start_date and value.end_date):
+        queryset = ReviewRecord.objects.all()
+        if isinstance(value, CompareProductsInput):
+            queryset = queryset.filter(product_id__in=value.product_ids)
+        elif value.product_id:
+            queryset = queryset.filter(product_id=value.product_id)
+        if value.source_id:
+            queryset = queryset.filter(source_id=value.source_id)
+        bounds = queryset.aggregate(
+            earliest=Min(Coalesce("published_at", "collected_at")),
+            latest=Max(Coalesce("published_at", "collected_at")),
+        )
+        today = timezone.localdate()
+        earliest = timezone.localdate(bounds["earliest"]) if bounds["earliest"] else today
+        latest = max(today, timezone.localdate(bounds["latest"])) if bounds["latest"] else today
+        params["start_date"] = value.start_date or min(earliest, value.end_date or earliest)
+        params["end_date"] = value.end_date or max(latest, value.start_date or latest)
+    return params
 
 
 def _json_safe(value: Any) -> Any:
@@ -177,8 +199,8 @@ def query_posts(value: QueryPostsInput) -> dict[str, Any]:
             query,
             product_id=value.product_id,
             source_id=value.source_id,
-            start_date=value.start_date,
-            end_date=value.end_date,
+            start_date=params.get("start_date"),
+            end_date=params.get("end_date"),
             tags=tags,
             limit=limit,
         )
@@ -189,10 +211,14 @@ def query_posts(value: QueryPostsInput) -> dict[str, Any]:
             queryset = queryset.filter(product_id=value.product_id)
         if value.source_id:
             queryset = queryset.filter(source_id=value.source_id)
-        if value.start_date:
-            queryset = queryset.filter(published_at__date__gte=value.start_date)
-        if value.end_date:
-            queryset = queryset.filter(published_at__date__lte=value.end_date)
+        if start := params.get("start_date"):
+            queryset = queryset.filter(
+                Q(published_at__date__gte=start) | Q(published_at__isnull=True, collected_at__date__gte=start)
+            )
+        if end := params.get("end_date"):
+            queryset = queryset.filter(
+                Q(published_at__date__lte=end) | Q(published_at__isnull=True, collected_at__date__lte=end)
+            )
         queryset = annotate_thread_metrics(queryset).order_by("-activity_at", "-id")[:limit]
         posts = [serialize_thread(thread) for thread in queryset]
         retrieval_meta = {"vector_status": "未请求语义检索", "candidate_count": len(posts), "query": ""}
@@ -203,6 +229,8 @@ def query_posts(value: QueryPostsInput) -> dict[str, Any]:
             "meta": {
                 **retrieval_meta,
                 "sample_size": len(posts),
+                "start_date": params.get("start_date"),
+                "end_date": params.get("end_date"),
                 "data_cutoff": timezone.now(),
                 "scope_note": "帖子与回复来自原始采集数据; 语义索引失败时自动降级为关键词检索。",
             },
