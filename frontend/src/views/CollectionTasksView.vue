@@ -238,6 +238,43 @@ async function controlTask(id: number, action: 'pause' | 'resume') {
     ElMessage.error(error instanceof Error ? error.message : '任务控制失败')
   }
 }
+function canResumeHistory(task: CollectionTask): boolean {
+  const checkpoint = task.last_checkpoint || {}
+  return (
+    auth.canWrite &&
+    task.status === 'CANCELLED' &&
+    !checkpoint.historical_backfill &&
+    ['discovery', 'collection', 'retry', 'verification'].includes(String(checkpoint.phase)) &&
+    Number(task.progress?.total_threads || 0) > 0
+  )
+}
+
+async function resumeHistory(task: CollectionTask): Promise<void> {
+  if (targets.value.some((target) => target.source_target === task.source_target && target.active_task)) {
+    ElMessage.warning('请先停止当前活动任务，确认已取消后再恢复历史任务')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      '确认入口配置未变更？将保留已扫描列表及已采集记录，从此任务的检查点继续。',
+      '继续历史采集',
+      { type: 'warning' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await runCollectionTask(task.id)
+    selectedTask.value = null
+    ElMessage.success(`历史任务 #${task.id} 已重新排队`)
+    await loadTargets(true)
+    await loadHistory()
+    startPolling()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '历史任务恢复失败')
+  }
+}
+
 async function submitBackfill() {
   if (!selectedTask.value) return
   try {
@@ -1246,9 +1283,12 @@ onUnmounted(stopPolling)
             {{ row.task_type === 'FULL' ? (row.completion_verified ? '通过' : '未通过') : '—' }}
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="75" fixed="right">
+        <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }: { row: CollectionTask }">
             <el-button link type="primary" @click="selectedTask = row">详情</el-button>
+            <el-button v-if="canResumeHistory(row)" link type="primary" @click="resumeHistory(row)"
+              >继续采集</el-button
+            >
           </template>
         </el-table-column>
       </el-table>
