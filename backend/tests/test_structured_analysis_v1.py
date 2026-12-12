@@ -535,9 +535,7 @@ def test_pool_recovers_lease_and_rejects_late_result(pool_batch, review):  # typ
         def analyze_review(
             self, request: ReviewAnalysisInput, *, prompt: str, validation_feedback: str = ""
         ) -> AIProviderResponse:
-            StructuredPoolItem.objects.filter(pk=old_claim[0]).update(
-                lease_until=timezone.now() - timedelta(seconds=1)
-            )
+            StructuredPoolItem.objects.filter(pk=old_claim[0]).update(lease_until=timezone.now() - timedelta(seconds=1))
             assert recover_expired_items(batch.pk) == 1
             new_claim = claim_item(batch.pk, "coordinator", second.pk)
             assert new_claim is not None
