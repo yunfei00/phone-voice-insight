@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StructuredModelPoolStatus from '@/components/StructuredModelPoolStatus.vue'
 import { ElMessage } from 'element-plus'
 import { onMounted, onUnmounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
@@ -520,6 +521,7 @@ onUnmounted(() => {
         <p>自动治理后的有效反馈将无人值守进入结构化分析；证据不足和技术错误不会混入问题统计。</p>
       </div>
     </header>
+    <StructuredModelPoolStatus />
     <el-card shadow="never">
       <div class="filters">
         <strong>下一步：启动真实 AI 结构化分析</strong>
@@ -649,6 +651,20 @@ onUnmounted(() => {
         type="error"
         :closable="false"
       />
+      <p v-if="corpusProgress.batch?.pool_progress">
+        任务池待处理 {{ corpusProgress.batch.pool_progress.pending }} · 正在处理
+        {{ corpusProgress.batch.pool_progress.running }}
+      </p>
+      <div v-if="corpusProgress.batch?.pool_progress">
+        <el-tag
+          v-for="(item, index) in corpusProgress.batch.pool_progress.models.filter((row) => row.member__profile__name && row.status === 'SUCCESS')"
+          :key="index"
+          type="success"
+          effect="plain"
+        >
+          {{ item.member__profile__name }}：{{ item.count }} 条成功
+        </el-tag>
+      </div>
       <p v-if="corpusProgress.active">任务执行中，已禁止重复提交。</p>
       <el-button v-if="corpusProgress.batch" type="primary" plain @click="router.push('/ai-tasks')"
         >查看任务中心</el-button

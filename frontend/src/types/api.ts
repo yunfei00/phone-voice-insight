@@ -731,7 +731,35 @@ export interface StructuredAggregates {
   high_frequency_clusters: StructuredAggregateItem[]
 }
 
+export interface StructuredModelPoolConfig {
+  model_id: number
+  concurrency: number
+  requests_per_minute: number
+  priority: number
+}
+
+export interface StructuredModelPoolStatus extends StructuredModelPoolConfig {
+  name: string
+  model: string
+  status: 'DISABLED' | 'COOLDOWN' | 'RUNNING' | 'AVAILABLE' | 'UNKNOWN'
+  running: number
+  last_error: string
+  cooldown_until: string | null
+  last_success_at: string | null
+}
+
 export interface StructuredBatch extends AnalysisBatch {
+  pool_initialized?: boolean
+  pool_progress?: {
+    pending: number
+    running: number
+    models: Array<{
+      member__profile__name: string | null
+      member__profile__model: string | null
+      status: string
+      count: number
+    }>
+  } | null
   dry_run: boolean
   max_concurrency: number
   requests_per_minute: number
@@ -935,6 +963,7 @@ export interface AssistantModelProfilePayload {
 export interface AssistantModelList {
   assistant_model_id: number | null
   structured_model_id: number | null
+  structured_models?: StructuredModelPoolStatus[]
   default_model: {
     id: null
     name: string
