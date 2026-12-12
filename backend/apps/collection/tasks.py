@@ -35,7 +35,7 @@ from apps.collection.services.orchestration import (
     release_source_lease,
     shared_collection_allowed,
 )
-from apps.sources.models import DataSource, TargetValidationStatus
+from apps.sources.models import DataSource, SourceTarget, TargetValidationStatus
 
 DISPATCH_RETRY_AFTER = timedelta(minutes=2)
 logger = logging.getLogger(__name__)
