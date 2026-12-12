@@ -392,6 +392,7 @@ const checkpointLabels: Record<string, string> = {
   access_blocked_skipped_threads: '访问受限跳过数',
   access_blocked_thread_details: '访问受限帖子详情',
   accessible_scope_verified: '可访问范围已验证',
+  all_discovered_threads_accessible: '全部发现帖子均可访问',
   thread_details_success: '详情成功数',
   thread_details_failed: '详情失败数',
   reply_count_discrepancies: '回复数量差异',
@@ -505,7 +506,8 @@ function discoveryProgress(task: CollectionTask): string {
   if (progress?.total_threads && progress.phase !== 'discovery') {
     const processed = `已处理帖子 ${progress.processed_threads} / ${progress.total_threads}`
     const reused = `直接跳过旧帖 ${progress.reused_threads}`
-    return `${processed} · ${reused} · 待重试/失败 ${progress.failed_threads}`
+    const blocked = `访问受限跳过 ${progress.blocked_threads ?? 0}`
+    return `${processed} · ${reused} · ${blocked} · 待重试/失败 ${progress.failed_threads}`
   }
   const checkpoint = task.last_checkpoint || {}
   const scanned = Number(checkpoint.scanned_topic_pages || 0)
@@ -1331,6 +1333,9 @@ onUnmounted(stopPolling)
           <span v-else>无未解决的帖子级失败；请查看下方任务错误及完整性报告。</span>
         </el-descriptions-item>
         <el-descriptions-item label="访问受限跳过（不计为采集失败）">
+          <div v-if="selectedTask.progress?.blocked_threads">
+            共 {{ selectedTask.progress.blocked_threads }} 帖；可访问帖子继续采集。
+          </div>
           <template
             v-if="
               Array.isArray(selectedTask.verification_report?.access_blocked_thread_details) &&
@@ -1347,6 +1352,9 @@ onUnmounted(stopPolling)
               · 已尝试 {{ thread.attempts }} 次 · {{ thread.last_error || '访问受限' }}
             </div>
           </template>
+          <span v-else-if="selectedTask.progress?.blocked_threads"
+            >详情将在本次采集结束后汇总。</span
+          >
           <span v-else>无</span>
         </el-descriptions-item>
         <el-descriptions-item label="完整性报告">

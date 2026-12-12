@@ -411,3 +411,75 @@ def test_complete_old_thread_skips_network_but_new_reply_is_collected(
     assert changed.known_threads == 1
     assert ReviewRecord.objects.filter(source=source, external_id="honor_post:102").exists()
     assert ReviewRecord.objects.get(source=source, external_id="thread:901").product_id == product.pk
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize(
+    "restricted_html",
+    [
+        '<title>提示信息</title><div id="messagetext">登录后无访问权限</div>',
+        "<title>登录荣耀俱乐部</title>",
+    ],
+)
+@override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=True)
+def test_restricted_shared_thread_does_not_stop_remaining_collection(
+    restricted_html: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "apps.collection.services.honor_full.shutil.disk_usage",
+        lambda _: SimpleNamespace(free=20 * 1024**3, used=40 * 1024**3, total=60 * 1024**3),
+    )
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    target = SourceTarget.objects.create(
+        source=source,
+        name="受限帖子跳过测试",
+        target_type="PRODUCT_FORUM",
+        target_url="https://club.honor.com/cn/forum-5268-1.html?filter=dateline",
+    )
+    requests: Counter[str] = Counter()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requests[path] += 1
+        if "forum-" in path:
+            html = """
+            <div id="fd_page_top"><a href="forum-5268-1.html?filter=dateline">1</a></div>
+            <div id="threadlisttableid" summary="forum_5268">
+            <div id="normalthread_903"><a class="list-tit" href="thread-903-1-1.html">受限帖子</a>
+            <span class="thd-comment">0</span></div>
+            <div id="normalthread_904"><a class="list-tit" href="thread-904-1-1.html">正常帖子</a>
+            <span class="thd-comment">0</span></div></div>
+            """
+        elif "thread-903-" in path:
+            html = restricted_html
+        else:
+            html = """
+            <h1 id="thread_subject">荣耀Power2反馈</h1>
+            <div id="post_300"><div class="authi"><em class="fmty">荣耀Power2</em></div>
+            <div id="postmessage_300">信号差</div></div>
+            """
+        return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+    def fresh_collector(_: str) -> HonorClubCollector:
+        return HonorClubCollector(HonorClubClient(transport=httpx.MockTransport(serve), sleeper=lambda _: None))
+
+    monkeypatch.setattr("apps.collection.services.collection_runner.get_collector", fresh_collector)
+    task = create_collection_task(source_target=target, task_type="FULL")
+    assert run_collection(task.pk).completion_verified
+    task.refresh_from_db()
+    assert task.status == "SUCCESS"
+    assert task.failure_count == 0
+    assert requests["/cn/thread-903-1-1.html"] == 1
+    assert requests["/cn/thread-904-1-1.html"] == 1
+    assert task.discovered_threads.get(thread_id="903").status == "BLOCKED_SKIPPED"
+    assert task.discovered_threads.get(thread_id="904").status == "SUCCESS"
+    report = task.verification_report
+    assert report["accessible_scope_verified"]
+    assert not report["all_discovered_threads_accessible"]
+    assert report["access_blocked_skipped_threads"] == 1
+    assert report["access_blocked_thread_details"][0]["thread_url"].endswith("thread-903-1-1.html")
+    assert report["access_blocked_thread_details"][0]["attempts"] == 1
+    assert report["access_blocked_thread_details"][0]["last_error"]
+    progress = CollectionTaskSerializer(task).data["progress"]
+    assert progress["percentage"] == 100
+    assert progress["blocked_threads"] == 1

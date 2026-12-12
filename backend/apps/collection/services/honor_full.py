@@ -224,7 +224,7 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
     skipped = task.discovered_threads.filter(status=DiscoveryStatus.SKIPPED).count()
     blocked = list(
         task.discovered_threads.filter(status=DiscoveryStatus.BLOCKED_SKIPPED).values(
-            "thread_id", "thread_url", "attempts", "last_error"
+            "thread_id", "thread_url", "attempts", "last_error", "next_reply_page"
         )
     )
     failed_items = list(
@@ -257,9 +257,10 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
         and discovered == success + skipped + len(blocked)
         and not failed_items
         and pending == 0
+        and (not blocked or success + skipped > 0)
     )
     if checkpoint.get("historical_backfill"):
-        verified = discovered > 0 and discovered == success and pending == 0
+        verified = discovered > 0 and discovered == success + len(blocked) and pending == 0
     warnings: list[str] = []
     if blocked:
         warnings.append(f"{len(blocked)} 个帖子因访问权限限制跳过；不影响本次可访问范围的采集成功状态。")  # noqa: RUF001
@@ -274,6 +275,7 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
         "access_blocked_skipped_threads": len(blocked),
         "access_blocked_thread_details": blocked,
         "accessible_scope_verified": verified,
+        "all_discovered_threads_accessible": not blocked and not failed_items and pending == 0,
         "thread_details_success": success,
         "fast_skipped_threads": task.discovered_threads.filter(listing_data__reused_existing=True).count(),
         "thread_details_failed": len(failed_items),
@@ -568,7 +570,7 @@ def run_honor_full_chunk(
                 if (
                     shared
                     and isinstance(exc, CollectorError)
-                    and exc.code in {"HTTP_403", "HTTP_429", "CHALLENGE_PAGE", "LOGIN_WALL", "BLOCKED_PERMISSION_PAGE"}
+                    and exc.code in {"HTTP_403", "HTTP_429", "CHALLENGE_PAGE"}
                 ):
                     with transaction.atomic():
                         check_collection_stop(task.id, execution_token)
@@ -577,8 +579,9 @@ def run_honor_full_chunk(
                     raise
                 item.attempts += 1
                 error_code = str(getattr(exc, "code", "COLLECTION_ERROR")).upper()
-                # Explicit permission errors are skipped; generic information/block pages
-                # are skipped only after bounded retries. Parser/network errors stay failures.
+                # A permission error on an individual detail page is terminal for
+                # that thread, not for the entrance. Do not retry it automatically.
+                # Generic information pages still need bounded retries.
                 blocked_codes = {
                     "HTTP_401",
                     "HTTP_403",
@@ -602,12 +605,7 @@ def run_honor_full_chunk(
                         and str(item.thread_id) in known_blocked_info_threads
                     )
                 )
-                item.status = (
-                    DiscoveryStatus.BLOCKED_SKIPPED
-                    if access_blocked
-                    and (item.attempts >= max_attempts or str(item.thread_id) in known_blocked_info_threads)
-                    else DiscoveryStatus.FAILED
-                )
+                item.status = DiscoveryStatus.BLOCKED_SKIPPED if access_blocked else DiscoveryStatus.FAILED
                 item.last_error = f"{error_code}: {exc}"
                 if item.status != DiscoveryStatus.BLOCKED_SKIPPED:
                     failed += 1
@@ -626,8 +624,6 @@ def run_honor_full_chunk(
         checkpoint["phase"] = "verification"
 
     report = _verification_report(task, checkpoint, retry_count)
-    if shared and report["access_blocked_skipped_threads"]:
-        report["completion_verified"] = False
     if shared:
         report["scope"] = "advertised_pages" if task.task_type == "FULL" else "overlap_window"
         report["disk_guard"] = "OK"
