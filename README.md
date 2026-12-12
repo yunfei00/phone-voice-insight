@@ -84,6 +84,8 @@ sh scripts/dev.sh
 
 ## 本地开发
 
+**公司 Windows 原生运行（不使用 WSL/Docker）：** 请查看 [Windows 原生部署、启动与日常运维手册](docs/windows-native-deployment.md)，包含六个服务、四个应用窗口、更新重启及历史续采故障排查。
+
 若 PostgreSQL 与 Redis 已在本机运行，推荐使用带依赖预检的脚本启动后端：
 
 ```powershell
