@@ -286,11 +286,9 @@ class PagePreferenceView(APIView):
         if page_key not in self.allowed:
             return Response({"detail": "Unknown page"}, status=404)
         row = UserPagePreference.objects.filter(user=cast(DjangoUser, request.user), page_key=page_key).first()
-        if row and page_key == "ai-assistant":
-            clean = {}
-            if clean != row.settings:
-                row.settings = clean
-                row.save(update_fields=("settings", "updated_at"))
+        if row and page_key == "ai-assistant" and row.settings:
+            row.settings = {}
+            row.save(update_fields=("settings", "updated_at"))
         return Response(row.settings if row else {})
 
     def put(self, request: Request, page_key: str) -> Response:

@@ -53,7 +53,7 @@ def _month_offset(day: date, offset: int) -> date:
 
 def _month_ranges(question: str) -> list[dict[str, str]]:
     today = timezone.localdate()
-    ranges = []
+    ranges: list[dict[str, str]] = []
     year = today.year
     for match in re.finditer(r"(?:(\d{4})年|(?:今年)|(?:去年))?\s*(\d{1,2})月(?!\d)", question):
         if match.group(1):
@@ -83,7 +83,7 @@ def _time_context(question: str) -> tuple[str, dict[str, Any]]:
     explicit = re.search(r"(\d{4}-\d{2}-\d{2})\s*(?:至|到|~|～)\s*(\d{4}-\d{2}-\d{2})", question)
     if explicit:
         return bounds(date.fromisoformat(explicit.group(1)), date.fromisoformat(explicit.group(2)))
-    month_ranges = _month_ranges(question)
+    month_ranges = [] if re.search(r"(?:最近|近|过去)\s*\d{1,3}\s*月", question) else _month_ranges(question)
     if len(month_ranges) == 1 and not re.search(r"\d{1,2}月\d{1,2}[日号]", question):
         return context, month_ranges[0]
     if len(month_ranges) > 1:
@@ -179,9 +179,16 @@ class AssistantOrchestrator:
                 "sources": list(DataSource.objects.filter(is_active=True).values("id", "name")[:100]),
             }
             planning_messages = [
-                {"role": "system", "content": SYSTEM_PROMPT + "\n" + date_context
-                 + "\n可用产品和来源：" + json.dumps(catalog, ensure_ascii=False)
-                 + "\n已解析查询条件：" + json.dumps(scope, ensure_ascii=False)},
+                {
+                    "role": "system",
+                    "content": SYSTEM_PROMPT
+                    + "\n"
+                    + date_context
+                    + "\n可用产品和来源："
+                    + json.dumps(catalog, ensure_ascii=False)
+                    + "\n已解析查询条件："
+                    + json.dumps(scope, ensure_ascii=False),
+                },
                 *history,
                 {"role": "user", "content": question},
             ]
@@ -199,12 +206,18 @@ class AssistantOrchestrator:
             if periods:
                 # Compare calendar periods using the same metric tool and product scope.
                 name, args = plans[0]
-                if name not in {"get_issue_statistics", "get_issue_trends", "get_feedback_trends", "get_product_overview", "compare_products"}:
+                if name not in {
+                    "get_issue_statistics",
+                    "get_issue_trends",
+                    "get_feedback_trends",
+                    "get_product_overview",
+                    "compare_products",
+                }:
                     name, args = "get_issue_statistics", {}
                 plans = [(name, {**args, **period}) for period in periods]
-            results = []
-            trace = []
-            evidence = []
+            results: list[dict[str, Any]] = []
+            trace: list[dict[str, Any]] = []
+            evidence: list[dict[str, Any]] = []
             seen: set[tuple[Any, Any]] = set()
             for tool_name, planned in plans[: self.max_tool_rounds]:
                 fields = TOOL_MODELS[tool_name].model_fields
@@ -221,7 +234,10 @@ class AssistantOrchestrator:
                     elif date_filters:
                         _apply_time_filters(tool_arguments, date_filters)
                     elif any(key in scope for key in ("start_date", "end_date", "all_time")):
-                        _apply_time_filters(tool_arguments, {key: scope[key] for key in ("start_date", "end_date", "all_time") if key in scope})
+                        _apply_time_filters(
+                            tool_arguments,
+                            {key: scope[key] for key in ("start_date", "end_date", "all_time") if key in scope},
+                        )
                     elif not re.search(r"年|月|周|天|日期|时间|昨日|今日|前|后|至|到", question):
                         _apply_time_filters(tool_arguments, {"all_time": True})
                 if self._cancelled():
@@ -253,14 +269,16 @@ class AssistantOrchestrator:
                         seen.add(key)
                         evidence.append(item)
                 results.append({"tool": tool_name, "result": result})
-                trace.append({
-                    "tool": tool_name,
-                    "arguments": tool_arguments,
-                    "mode": mode,
-                    "result_size": _result_size(result),
-                    "elapsed_ms": (result.get("meta") or {}).get("tool_elapsed_ms"),
-                    "status": result.get("status", "ok"),
-                })
+                trace.append(
+                    {
+                        "tool": tool_name,
+                        "arguments": tool_arguments,
+                        "mode": mode,
+                        "result_size": _result_size(result),
+                        "elapsed_ms": (result.get("meta") or {}).get("tool_elapsed_ms"),
+                        "status": result.get("status", "ok"),
+                    }
+                )
             result = results[0]["result"] if len(results) == 1 else {"results": results}
             self.response_message.evidence = evidence
             self.response_message.tool_trace = trace
@@ -345,7 +363,11 @@ class AssistantOrchestrator:
     def _query_scope(self, question: str, filters: dict[str, Any]) -> dict[str, Any]:
         scope = dict(filters)
         if any(marker in question for marker in ("其中", "刚才", "上面", "这些", "那些", "继续", "那", "重新")):
-            previous = self.conversation.messages.filter(role="ASSISTANT", status=MessageStatus.COMPLETED).order_by("-created_at").first()
+            previous = (
+                self.conversation.messages.filter(role="ASSISTANT", status=MessageStatus.COMPLETED)
+                .order_by("-created_at")
+                .first()
+            )
             if previous and previous.tool_trace:
                 arguments = previous.tool_trace[0].get("arguments", {})
                 for key in ("product_id", "product_ids", "source_id", "start_date", "end_date", "all_time"):

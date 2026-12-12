@@ -212,9 +212,13 @@ def query_posts(value: QueryPostsInput) -> dict[str, Any]:
         if value.source_id:
             queryset = queryset.filter(source_id=value.source_id)
         if start := params.get("start_date"):
-            queryset = queryset.filter(Q(published_at__date__gte=start) | Q(published_at__isnull=True, collected_at__date__gte=start))
+            queryset = queryset.filter(
+                Q(published_at__date__gte=start) | Q(published_at__isnull=True, collected_at__date__gte=start)
+            )
         if end := params.get("end_date"):
-            queryset = queryset.filter(Q(published_at__date__lte=end) | Q(published_at__isnull=True, collected_at__date__lte=end))
+            queryset = queryset.filter(
+                Q(published_at__date__lte=end) | Q(published_at__isnull=True, collected_at__date__lte=end)
+            )
         queryset = annotate_thread_metrics(queryset).order_by("-activity_at", "-id")[:limit]
         posts = [serialize_thread(thread) for thread in queryset]
         retrieval_meta = {"vector_status": "未请求语义检索", "candidate_count": len(posts), "query": ""}
