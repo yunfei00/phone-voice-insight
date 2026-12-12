@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.collection.models import (
@@ -41,13 +42,21 @@ class SmartCollectionResult:
     celery_task_id: str = ""
 
 
-def _recoverable_full(target: SourceTarget) -> CollectionTask | None:
+def _recoverable_task(target: SourceTarget, task_type: str) -> CollectionTask | None:
+    # Only resume the latest ordinary task; never reopen an older baseline or
+    # turn a deliberately bounded historical backfill into a normal collection.
     task = (
-        target.collection_tasks.filter(task_type=CollectionTaskType.FULL, status=CollectionStatus.FAILED)
-        .order_by("-created_at")
+        target.collection_tasks.filter(task_type=task_type)
+        .filter(Q(last_checkpoint__historical_backfill__isnull=True) | Q(last_checkpoint__historical_backfill=False))
+        .order_by("-created_at", "-id")
         .first()
     )
-    if task is None or not task.last_checkpoint or not task.discovered_threads.exists():
+    if (
+        task is None
+        or task.status not in (CollectionStatus.FAILED, CollectionStatus.CANCELLED)
+        or not task.last_checkpoint
+        or not task.discovered_threads.exists()
+    ):
         return None
     phase = str(task.last_checkpoint.get("phase", ""))
     if phase not in {"discovery", "collection", "retry", "verification", "completed"}:
@@ -72,35 +81,44 @@ def _admit(source_target_id: int) -> tuple[CollectionTask, bool, bool]:
     if active is not None:
         return active, True, False
 
-    if not state.full_verified:
-        recovery = _recoverable_full(target)
-        if recovery is not None:
-            if recovery.last_checkpoint.get("phase") == "completed":
-                recovery.discovered_threads.filter(status=DiscoveryStatus.FAILED).update(
-                    status=DiscoveryStatus.PENDING,
-                    attempts=0,
-                    last_error="",
-                )
-                recovery.last_checkpoint = {**recovery.last_checkpoint, "phase": "collection", "completed": False}
-            recovery.trigger_type = CollectionTriggerType.RECOVERY
-            recovery.status = CollectionStatus.PENDING
-            recovery.finished_at = None
-            recovery.error_message = ""
-            recovery.save(
-                update_fields=(
-                    "trigger_type",
-                    "status",
-                    "finished_at",
-                    "error_message",
-                    "last_checkpoint",
-                    "updated_at",
-                )
+    task_type = CollectionTaskType.INCREMENTAL if state.full_verified else CollectionTaskType.FULL
+    recovery = None
+    if not state.last_error.startswith("采集入口配置已变更") and (
+        task_type == CollectionTaskType.FULL or target.product_id is None
+    ):
+        recovery = _recoverable_task(target, task_type)
+    if recovery is not None:
+        if recovery.last_checkpoint.get("phase") == "completed":
+            recovery.discovered_threads.filter(status=DiscoveryStatus.FAILED).update(
+                status=DiscoveryStatus.PENDING,
+                attempts=0,
+                last_error="",
             )
-            claim_existing_task(recovery)
-            return recovery, False, True
-        task_type = CollectionTaskType.FULL
-    else:
-        task_type = CollectionTaskType.INCREMENTAL
+            recovery.last_checkpoint = {**recovery.last_checkpoint, "phase": "collection", "completed": False}
+        recovery.trigger_type = CollectionTriggerType.RECOVERY
+        recovery.status = CollectionStatus.PENDING
+        recovery.finished_at = None
+        recovery.error_message = ""
+        recovery.dispatch_token = None
+        recovery.dispatched_at = None
+        recovery.execution_token = None
+        recovery.heartbeat_at = None
+        recovery.save(
+            update_fields=(
+                "trigger_type",
+                "status",
+                "finished_at",
+                "error_message",
+                "last_checkpoint",
+                "dispatch_token",
+                "dispatched_at",
+                "execution_token",
+                "heartbeat_at",
+                "updated_at",
+            )
+        )
+        claim_existing_task(recovery)
+        return recovery, False, True
     try:
         task = create_collection_task(
             source_target=target,
