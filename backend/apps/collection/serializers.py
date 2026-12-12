@@ -102,6 +102,7 @@ class CollectionTaskSerializer(serializers.ModelSerializer):
             processed=Count("id", filter=Q(status__in=("SUCCESS", "SKIPPED", "BLOCKED_SKIPPED"))),
             reused=Count("id", filter=Q(listing_data__reused_existing=True)),
             failed=Count("id", filter=Q(status="FAILED")),
+            blocked=Count("id", filter=Q(status="BLOCKED_SKIPPED")),
         )
         total, processed = counts["total"], counts["processed"]
         percentage = None
@@ -136,6 +137,7 @@ class CollectionTaskSerializer(serializers.ModelSerializer):
             "total_threads": total,
             "reused_threads": max(counts["reused"], int(checkpoint.get("fast_skipped_threads", 0))),
             "failed_threads": counts["failed"],
+            "blocked_threads": counts["blocked"],
         }
 
     def validate_source_target(self, value: SourceTarget) -> SourceTarget:
