@@ -964,7 +964,13 @@ onUnmounted(stopPolling)
           </el-select>
         </el-form-item>
         <el-form-item label="采集间隔">
-          <el-input-number v-model="sharedForm.interval" :min="3" :max="60" :step="1" :precision="0" />
+          <el-input-number
+            v-model="sharedForm.interval"
+            :min="3"
+            :max="60"
+            :step="1"
+            :precision="0"
+          />
           <span style="margin-left: 8px">秒</span>
           <div class="shared-note">
             相邻网页请求的最小间隔，默认 3 秒；运行中修改在下一分块生效。
@@ -1311,7 +1317,11 @@ onUnmounted(stopPolling)
         <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }: { row: CollectionTask }">
             <el-button link type="primary" @click="selectedTask = row">详情</el-button>
-            <el-button v-if="canResumeHistory(row)" link type="primary" @click="resumeHistory(row)"
+            <el-button
+              v-if="canResumeHistory(row)"
+              link
+              type="primary"
+              @click="resumeHistory(row)"
               >继续采集</el-button
             >
           </template>
