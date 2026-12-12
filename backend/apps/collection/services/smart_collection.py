@@ -43,25 +43,25 @@ class SmartCollectionResult:
 
 
 def _recoverable_task(target: SourceTarget, task_type: str) -> CollectionTask | None:
-    # Only resume the latest ordinary task; never reopen an older baseline or
-    # turn a deliberately bounded historical backfill into a normal collection.
-    task = (
+    # A cancelled/failed empty submission must not hide the last real
+    # checkpoint. Stop at any later successful or otherwise meaningful task:
+    # never reopen an older completed baseline or a bounded backfill.
+    tasks = (
         target.collection_tasks.filter(task_type=task_type)
         .filter(Q(last_checkpoint__historical_backfill__isnull=True) | Q(last_checkpoint__historical_backfill=False))
         .order_by("-created_at", "-id")
-        .first()
     )
-    if (
-        task is None
-        or task.status not in (CollectionStatus.FAILED, CollectionStatus.CANCELLED)
-        or not task.last_checkpoint
-        or not task.discovered_threads.exists()
-    ):
-        return None
-    phase = str(task.last_checkpoint.get("phase", ""))
-    if phase not in {"discovery", "collection", "retry", "verification", "completed"}:
-        return None
-    return task
+    for task in tasks.iterator():
+        if task.status not in (CollectionStatus.FAILED, CollectionStatus.CANCELLED):
+            return None
+        has_discovery = task.discovered_threads.exists()
+        if not task.last_checkpoint and not has_discovery:
+            continue
+        phase = str(task.last_checkpoint.get("phase", ""))
+        if not has_discovery or phase not in {"discovery", "collection", "retry", "verification", "completed"}:
+            return None
+        return task
+    return None
 
 
 @transaction.atomic
