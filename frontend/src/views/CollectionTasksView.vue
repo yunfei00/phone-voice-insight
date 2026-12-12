@@ -98,7 +98,10 @@ async function saveSharedEdit(): Promise<void> {
   try {
     const url = new URL(entry.target_url)
     const currentSort = url.searchParams.get('filter') === 'lastpost' ? 'lastpost' : 'dateline'
-    const config = { ...entry.config_json, request_interval_seconds: sharedForm.interval }
+    const config: Record<string, unknown> = {
+      ...entry.config_json,
+      request_interval_seconds: sharedForm.interval,
+    }
     if (sharedForm.start !== String(entry.config_json?.start_date || '')) {
       config.start_date = sharedForm.start || null
     }
@@ -963,7 +966,9 @@ onUnmounted(stopPolling)
         <el-form-item label="采集间隔">
           <el-input-number v-model="sharedForm.interval" :min="3" :max="60" :step="1" :precision="0" />
           <span style="margin-left: 8px">秒</span>
-          <div class="shared-note">相邻网页请求的最小间隔，默认 3 秒；运行中修改在下一分块生效。</div>
+          <div class="shared-note">
+            相邻网页请求的最小间隔，默认 3 秒；运行中修改在下一分块生效。
+          </div>
         </el-form-item>
         <el-form-item label="优先分类 ID">
           <el-input v-model="sharedForm.priorities" placeholder="可选，多个数字 ID 用逗号分隔" />
