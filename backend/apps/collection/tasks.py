@@ -139,7 +139,16 @@ def run_collection_task(_self: Task, task_id: int, dispatch_token: str | None = 
         dispatch_next_source_task(source_id, force=True)
         raise
     if summary.continuation_required:
-        enqueue_collection_task(task_id, countdown=5, force=True)
+        countdown = 5
+        if task.source_target.source.code == "HONOR_CLUB":
+            # Read current settings at the chunk boundary, including rate-only edits
+            # made while this chunk was running.
+            config = SourceTarget.objects.get(pk=task.source_target_id).config_json
+            try:
+                countdown = max(countdown, min(60, int(config.get("request_interval_seconds", 3))))
+            except (TypeError, ValueError):
+                pass
+        enqueue_collection_task(task_id, countdown=countdown, force=True)
     else:
         # Process successfully persisted records even when some threads failed.
         # The reconciliation task will safely retry unfinished governance later.
