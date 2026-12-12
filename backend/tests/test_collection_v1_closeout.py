@@ -346,12 +346,8 @@ def test_smart_does_not_resume_older_checkpoint_after_newer_success(
         thread_url="https://club.honor.com/cn/thread-100-1-1.html",
         topic_page=1,
     )
-    CollectionTask.objects.create(
-        source_target=source_target, task_type="FULL", status=CollectionStatus.SUCCESS
-    )
-    CollectionTask.objects.create(
-        source_target=source_target, task_type="FULL", status=CollectionStatus.CANCELLED
-    )
+    CollectionTask.objects.create(source_target=source_target, task_type="FULL", status=CollectionStatus.SUCCESS)
+    CollectionTask.objects.create(source_target=source_target, task_type="FULL", status=CollectionStatus.CANCELLED)
     result = start_smart_collection(source_target.id)
     assert not result.recovered
     assert result.task.pk != old.pk
