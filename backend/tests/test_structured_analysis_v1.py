@@ -479,6 +479,7 @@ def test_ambiguous_posts_reject_invented_codes_and_offer_legal_retry(
 
 @pytest.fixture
 def pool_batch(api_client, review):  # type: ignore[no-untyped-def]
+    del api_client
     user = get_user_model().objects.get(username="test-admin")
     members = []
     for name in ("pool-a", "pool-b"):
