@@ -351,3 +351,51 @@ def test_smart_does_not_resume_older_checkpoint_after_newer_success(
     result = start_smart_collection(source_target.id)
     assert not result.recovered
     assert result.task.pk != old.pk
+
+
+@pytest.mark.django_db
+def test_resume_selected_cancelled_checkpoint_after_newer_partial_scan(
+    source_target: SourceTarget, monkeypatch: pytest.MonkeyPatch, api_client: APIClient
+) -> None:
+    _mark_valid(source_target)
+    monkeypatch.setattr(
+        "apps.collection.views.enqueue_collection_task",
+        lambda _task_id, **_kwargs: type("R", (), {"id": "x"})(),
+    )
+    old = CollectionTask.objects.create(
+        source_target=source_target,
+        task_type="FULL",
+        status=CollectionStatus.CANCELLED,
+        last_checkpoint={"phase": "collection", "scanned_topic_pages": 100, "expected_topic_pages": 100},
+    )
+    CollectionDiscoveredThread.objects.create(
+        task=old,
+        thread_id="100",
+        thread_url="https://club.honor.com/cn/thread-100-1-1.html",
+        topic_page=1,
+        status="SUCCESS",
+    )
+    newer = CollectionTask.objects.create(
+        source_target=source_target,
+        task_type="FULL",
+        status=CollectionStatus.PENDING,
+        last_checkpoint={"phase": "discovery", "scanned_topic_pages": 12, "expected_topic_pages": 100},
+    )
+    CollectionDiscoveredThread.objects.create(
+        task=newer,
+        thread_id="100",
+        thread_url="https://club.honor.com/cn/thread-100-1-1.html",
+        topic_page=1,
+    )
+    url = f"/api/v1/collection-tasks/{old.pk}/run/"
+    assert api_client.post(url).status_code == 409
+    newer.status = CollectionStatus.CANCELLED
+    newer.save(update_fields=("status",))
+    assert api_client.post(url).status_code == 202
+    old.refresh_from_db()
+    assert old.status == CollectionStatus.PENDING
+    assert old.trigger_type == "RECOVERY"
+    assert old.last_checkpoint["phase"] == "collection"
+    assert old.last_checkpoint["scanned_topic_pages"] == 100
+    assert old.discovered_threads.filter(status="SUCCESS").count() == 1
+    assert newer.discovered_threads.count() == 1
