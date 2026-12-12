@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from django.db import transaction
+from django.db.models import Q
 from django.utils import timezone
 
 from apps.collection.models import (
@@ -46,7 +47,7 @@ def _recoverable_task(target: SourceTarget, task_type: str) -> CollectionTask | 
     # turn a deliberately bounded historical backfill into a normal collection.
     task = (
         target.collection_tasks.filter(task_type=task_type)
-        .exclude(last_checkpoint__historical_backfill=True)
+        .filter(Q(last_checkpoint__historical_backfill__isnull=True) | Q(last_checkpoint__historical_backfill=False))
         .order_by("-created_at", "-id")
         .first()
     )
