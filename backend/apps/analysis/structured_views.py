@@ -622,20 +622,25 @@ class StructuredBatchViewSet(ViewSet):
     def cancel(self, _request: Request, pk: str | None = None) -> Response:
         assert pk is not None
         batch = AnalysisBatch.objects.get(pk=pk)
-        if batch.status in (AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING, AnalysisBatchStatus.PAUSED):
-            batch.status = AnalysisBatchStatus.CANCELLED
-            batch.cancelled_at = timezone.now()
-            batch.finished_at = timezone.now()
-            batch.save(update_fields=("status", "cancelled_at", "finished_at", "updated_at"))
+        AnalysisBatch.objects.filter(
+            pk=pk, status__in=(AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING, AnalysisBatchStatus.PAUSED)
+        ).update(
+            status=AnalysisBatchStatus.CANCELLED,
+            cancelled_at=timezone.now(),
+            finished_at=timezone.now(),
+            updated_at=timezone.now(),
+        )
+        batch.refresh_from_db()
         return Response(StructuredBatchSerializer(batch).data)
 
     @action(detail=True, methods=("post",))
     def pause(self, _request: Request, pk: str | None = None) -> Response:
         assert pk is not None
         batch = AnalysisBatch.objects.get(pk=pk)
-        if batch.status in (AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING):
-            batch.status = AnalysisBatchStatus.PAUSED
-            batch.save(update_fields=("status", "updated_at"))
+        AnalysisBatch.objects.filter(
+            pk=pk, status__in=(AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING)
+        ).update(status=AnalysisBatchStatus.PAUSED, updated_at=timezone.now())
+        batch.refresh_from_db()
         return Response(StructuredBatchSerializer(batch).data)
 
     @action(detail=True, methods=("post",))

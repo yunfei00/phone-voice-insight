@@ -9,6 +9,7 @@ from typing import Any
 
 from celery import shared_task
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone
 
 from apps.accounts.ai_service import get_user_ai_provider
@@ -64,15 +65,15 @@ def run_structured_analysis_batch_task(
     force_reclassify: bool = False,
 ) -> dict[str, Any]:
     batch = AnalysisBatch.objects.select_related("created_by").get(pk=batch_id)
-    if batch.pool_initialized or prepare_pool_batch(
-        batch_id, content_ids, force=force_reclassify, max_retries=max_retries
-    ):
-        return _run_pool_cycle(batch_id)
     if batch.created_by is None:
         batch.status = AnalysisBatchStatus.FAILED
         batch.error_message = "BATCH_OWNER_MISSING"
         batch.save()
         return {"batch_id": batch_id, "status": batch.status}
+    if batch.pool_initialized or prepare_pool_batch(
+        batch_id, content_ids, force=force_reclassify, max_retries=max_retries
+    ):
+        return _run_pool_cycle(batch_id)
     if retry_failed:
         previous = (
             AnalysisRun.objects.filter(
@@ -192,6 +193,7 @@ def run_structured_analysis_batch_task(
 
 
 def _run_pool_cycle(batch_id: int) -> dict[str, Any]:
+    cache.delete(f"structured-pool-dispatch:{batch_id}")
     result = run_pool_batch(batch_id)
     if result.get("status") in (AnalysisBatchStatus.SUCCESS, AnalysisBatchStatus.PARTIAL):
         batch = AnalysisBatch.objects.get(pk=batch_id)
@@ -220,9 +222,19 @@ def dispatch_structured_pool() -> dict[str, int]:
         .order_by("updated_at")
         .values_list("id", flat=True)[:20]
     )
+    queued = 0
     for batch_id in batch_ids:
-        run_structured_pool_cycle.delay(batch_id)
-    return {"queued": len(batch_ids), "recovered": recovered}
+        key = f"structured-pool-dispatch:{batch_id}"
+        if not cache.add(key, "1", timeout=120):
+            continue
+        try:
+            run_structured_pool_cycle.delay(batch_id)
+        except Exception:
+            cache.delete(key)
+            logger.exception("structured_pool_dispatch_failed batch_id=%s", batch_id)
+        else:
+            queued += 1
+    return {"queued": queued, "recovered": recovered}
 
 
 @shared_task(name="dispatch_pending_structured_reviews")

@@ -33,6 +33,7 @@ from apps.analysis.models import (
     StructuredRunStatus,
 )
 from apps.analysis.services.structured_engine import analyze_content
+from apps.assistant.models import AssistantModelSelection
 from apps.reviews.models import ReviewRecord
 
 logger = logging.getLogger(__name__)
@@ -46,7 +47,9 @@ QUALITY_ERRORS = {"STRUCTURED_VALIDATION_FAILED", "AI_EMPTY_RESPONSE", "POOL_ITE
 
 
 def pool_configured() -> bool:
-    return StructuredPoolMember.objects.filter(enabled=True).exists()
+    return StructuredPoolMember.objects.filter(enabled=True).exists() or AssistantModelSelection.objects.filter(
+        slot="structured-pool"
+    ).exists()
 
 
 @transaction.atomic
@@ -183,7 +186,20 @@ def claim_item(batch_id: int, coordinator: str, member_id: int) -> tuple[int, st
         if StructuredManualDisposition.objects.filter(content_id=item.content_id, status="EXCLUDED").exists():
             item.status = "SKIPPED"
             item.error_code = "SKIPPED_MANUAL_EXCLUDED"
-            item.save(update_fields=("status", "error_code"))
+            item.run = AnalysisRun.objects.create(
+                content_id=item.content_id,
+                batch_id=batch_id,
+                status=StructuredRunStatus.FAILED,
+                provider=member.profile.provider,
+                model=member.profile.model,
+                input_hash="",
+                configuration_hash="",
+                is_current=False,
+                error_code=item.error_code,
+                error_message="人工治理已排除; 未调用模型",
+                completed_at=timezone.now(),
+            )
+            item.save(update_fields=("status", "error_code", "run"))
             continue
         if (
             not item.force_reclassify
@@ -231,10 +247,13 @@ class RateLimitedProvider(AIProvider):
                 now = timezone.now()
                 if member is None or (member.cooldown_until and member.cooldown_until > now):
                     raise AIProviderError("POOL_MODEL_UNAVAILABLE", "Model unavailable")
-                if not StructuredPoolItem.objects.filter(
+                owned = StructuredPoolItem.objects.filter(
                     pk=self.claim[0], status="RUNNING", lease_token=self.claim[1], lease_until__gt=now
-                ).exists():
+                )
+                if not owned.exists():
                     raise AIProviderError("POOL_LEASE_LOST", "Work item lease expired")
+                if not owned.filter(batch__status=AnalysisBatchStatus.RUNNING).exists():
+                    raise AIProviderError("POOL_BATCH_STOPPED", "Batch paused or stopped")
                 delay = max(0.0, (member.next_request_at - now).total_seconds()) if member.next_request_at else 0.0
                 if delay == 0:
                     member.next_request_at = now + timedelta(seconds=60 / min(self.rpm, member.requests_per_minute))
@@ -300,7 +319,7 @@ def finish_item(claim: tuple[int, str], member_id: int, run: AnalysisRun | None,
         else:
             # Connection, credentials, quota, timeout and configuration failures do not spend the item's quality budget.
             item.status = "PENDING"
-            if member and code not in {"POOL_LEASE_LOST", "POOL_MODEL_UNAVAILABLE"}:
+            if member and code not in {"POOL_LEASE_LOST", "POOL_MODEL_UNAVAILABLE", "POOL_BATCH_STOPPED"}:
                 member.failure_streak = min(member.failure_streak + 1, 10)
                 member.cooldown_until = timezone.now() + timedelta(
                     seconds=min(300, 30 * 2 ** (member.failure_streak - 1))

@@ -145,6 +145,7 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
                 StructuredPoolMember.objects.update_or_create(profile_id=model_id, defaults={**config, "enabled": True})
             first_id = next(iter(configs))
             AssistantModelSelection.objects.update_or_create(slot="structured", defaults={"profile_id": first_id})
+            AssistantModelSelection.objects.get_or_create(slot="structured-pool")
         return Response({"structured_model_id": first_id, "structured_models": member_status_rows()})
 
     @action(detail=True, methods=("post",))
