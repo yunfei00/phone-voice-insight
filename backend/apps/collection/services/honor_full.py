@@ -180,21 +180,36 @@ def _reuse_complete_thread(task: CollectionTask, source_target: SourceTarget, it
         prior is None
         or prior.next_reply_page <= prior.expected_reply_pages
         or prior.source_reported_reply_count != listed
-        or prior.collected_reply_count != listed
     ):
         return False
     records = ReviewRecord.objects.filter(source_id=source_target.source_id)
     if source_target.product_id is not None:
         records = records.filter(product_id=source_target.product_id)
-    main = records.filter(record_type="THREAD", external_id=f"thread:{item.thread_id}").first()
-    if main is None:
-        return False
+    main_id = f"thread:{item.thread_id}"
+    main = records.filter(record_type="THREAD", external_id=main_id).first()
     replies = records.filter(record_type__in=("REPLY", "OFFICIAL_REPLY"), raw_data__thread_id=item.thread_id)
-    if replies.count() != listed:
+    reply_ids = set(replies.values_list("external_id", flat=True))
+    # Unclassified content is already durably stored, not a failed network
+    # collection. Count it by external ID without double-counting rematched rows.
+    pending_ids: set[str] = set()
+    pending_main = False
+    if source_target.product_id is None:
+        pending = PendingHonorReview.objects.filter(source_id=source_target.source_id)
+        # Pending rows have one owning entrance and no ReviewDiscovery relation.
+        # Reuse them only for the same entrance until offline rematching.
+        pending = pending.filter(source_target=source_target)
+        pending_main = pending.filter(external_id=main_id, payload__record_type="THREAD").exists()
+        pending_ids = set(
+            pending.filter(
+                payload__raw_data__thread_id=item.thread_id,
+                payload__record_type__in=("REPLY", "OFFICIAL_REPLY"),
+            ).values_list("external_id", flat=True)
+        )
+    if (main is None and not pending_main) or len(reply_ids | pending_ids) != listed:
         return False
-    if PendingHonorReview.objects.filter(
-        source_id=source_target.source_id, payload__raw_data__thread_id=item.thread_id
-    ).exists():
+    # Old tasks counted only normalized replies. The prior complete-page
+    # checkpoint plus the exact current union is sufficient evidence for reuse.
+    if source_target.product_id is not None and prior.collected_reply_count != listed:
         return False
     # Preserve the original owner while recording this additional discovery.
     evidence = {
@@ -203,7 +218,7 @@ def _reuse_complete_thread(task: CollectionTask, source_target: SourceTarget, it
         if key in item.listing_data
     }
     ids = list(replies.exclude(source_target=source_target).values_list("id", flat=True))
-    if main.source_target_id != source_target.id:
+    if main is not None and main.source_target_id != source_target.id:
         ids.append(main.pk)
     discoveries = [
         ReviewDiscovery(review_id=review_id, source_target=source_target, listing_evidence=evidence)
@@ -213,7 +228,7 @@ def _reuse_complete_thread(task: CollectionTask, source_target: SourceTarget, it
     item.expected_reply_pages = prior.expected_reply_pages
     item.next_reply_page = prior.expected_reply_pages + 1
     item.source_reported_reply_count = listed
-    item.collected_reply_count = listed
+    item.collected_reply_count = len(reply_ids)
     item.listing_data = {**item.listing_data, "reused_existing": True}
     return True
 
@@ -522,6 +537,11 @@ def run_honor_full_chunk(
                         record_type="THREAD",
                         external_id=f"thread:{item.thread_id}",
                     ).exists()
+                    if not known and shared:
+                        known = PendingHonorReview.objects.filter(
+                            source_id=source_target.source_id,
+                            external_id=f"thread:{item.thread_id}",
+                        ).exists()
                     item.listing_data = {**item.listing_data, "known_existing": known}
                     item.save(update_fields=("listing_data", "updated_at"))
                 CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
