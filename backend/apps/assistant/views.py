@@ -118,12 +118,19 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
             rpm = item.get("requests_per_minute", 10)
             priority = item.get("priority", 100)
             if (
-                type(model_id) is not int or model_id <= 0 or model_id in configs
-                or type(concurrency) is not int or not 1 <= concurrency <= 8
-                or type(rpm) is not int or not 1 <= rpm <= 120
-                or type(priority) is not int or not 1 <= priority <= 1000
+                type(model_id) is not int
+                or model_id <= 0
+                or model_id in configs
+                or type(concurrency) is not int
+                or not 1 <= concurrency <= 8
+                or type(rpm) is not int
+                or not 1 <= rpm <= 120
+                or type(priority) is not int
+                or not 1 <= priority <= 1000
             ):
-                return Response({"detail": "模型重复或并发、限流、优先级参数无效。"}, status=status.HTTP_400_BAD_REQUEST)
+                return Response(
+                    {"detail": "模型重复或并发、限流、优先级参数无效。"}, status=status.HTTP_400_BAD_REQUEST
+                )
             configs[model_id] = {"concurrency": concurrency, "requests_per_minute": rpm, "priority": priority}
         if sum(item["concurrency"] for item in configs.values()) > 32:
             return Response({"detail": "总并发不能超过32。"}, status=status.HTTP_400_BAD_REQUEST)
@@ -135,9 +142,7 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
             # Preserve disabled members for historical attribution.
             StructuredPoolMember.objects.exclude(profile_id__in=configs).update(enabled=False)
             for model_id, config in configs.items():
-                StructuredPoolMember.objects.update_or_create(
-                    profile_id=model_id, defaults={**config, "enabled": True}
-                )
+                StructuredPoolMember.objects.update_or_create(profile_id=model_id, defaults={**config, "enabled": True})
             first_id = next(iter(configs))
             AssistantModelSelection.objects.update_or_create(slot="structured", defaults={"profile_id": first_id})
         return Response({"structured_model_id": first_id, "structured_models": member_status_rows()})

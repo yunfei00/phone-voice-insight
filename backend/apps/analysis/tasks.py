@@ -64,7 +64,9 @@ def run_structured_analysis_batch_task(
     force_reclassify: bool = False,
 ) -> dict[str, Any]:
     batch = AnalysisBatch.objects.select_related("created_by").get(pk=batch_id)
-    if batch.pool_initialized or prepare_pool_batch(batch_id, content_ids, force=force_reclassify, max_retries=max_retries):
+    if batch.pool_initialized or prepare_pool_batch(
+        batch_id, content_ids, force=force_reclassify, max_retries=max_retries
+    ):
         return _run_pool_cycle(batch_id)
     if batch.created_by is None:
         batch.status = AnalysisBatchStatus.FAILED
@@ -210,10 +212,14 @@ def dispatch_structured_pool() -> dict[str, int]:
     from django.db.models import Q
 
     recovered = recover_expired_items()
-    batch_ids = list(AnalysisBatch.objects.filter(
-        pool_initialized=True, status__in=(AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING)
-    ).filter(Q(pool_dispatch_until__isnull=True) | Q(pool_dispatch_until__lte=timezone.now()))
-        .order_by("updated_at").values_list("id", flat=True)[:20])
+    batch_ids = list(
+        AnalysisBatch.objects.filter(
+            pool_initialized=True, status__in=(AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING)
+        )
+        .filter(Q(pool_dispatch_until__isnull=True) | Q(pool_dispatch_until__lte=timezone.now()))
+        .order_by("updated_at")
+        .values_list("id", flat=True)[:20]
+    )
     for batch_id in batch_ids:
         run_structured_pool_cycle.delay(batch_id)
     return {"queued": len(batch_ids), "recovered": recovered}
@@ -273,10 +279,11 @@ def dispatch_pending_structured_reviews(user_id: int | None = None, product_id: 
             if provider:
                 failed_runs = failed_runs.filter(provider=provider.provider_name, model=provider.model)
             else:
-                failed_runs = failed_runs.filter(batch__pool_items__status="FAILED", batch__pool_items__content_id=F("content_id"))
+                failed_runs = failed_runs.filter(
+                    batch__pool_items__status="FAILED", batch__pool_items__content_id=F("content_id")
+                )
             failed = (
-                failed_runs
-                .values("content_id")
+                failed_runs.values("content_id")
                 .annotate(failures=Count("id"))
                 .filter(failures__gte=3)
                 .values("content_id")

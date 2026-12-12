@@ -683,12 +683,12 @@ class StructuredBatchViewSet(ViewSet):
                 original.save(update_fields=("failed_count", "updated_at"))
             else:
                 failed_ids = list(
-                AnalysisRun.objects.filter(batch=original, is_current=True, status=StructuredRunStatus.FAILED)
-                .exclude(content_id__in=manual_ids)
-                .order_by("content_id")
-                .values_list("content_id", flat=True)
-                .distinct()
-            )
+                    AnalysisRun.objects.filter(batch=original, is_current=True, status=StructuredRunStatus.FAILED)
+                    .exclude(content_id__in=manual_ids)
+                    .order_by("content_id")
+                    .values_list("content_id", flat=True)
+                    .distinct()
+                )
             if not failed_ids:
                 return Response({"error_code": "NO_FAILED_ITEMS"}, status=status.HTTP_409_CONFLICT)
             original.retry_count += 1

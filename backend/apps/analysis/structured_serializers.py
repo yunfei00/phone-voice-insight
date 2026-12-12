@@ -70,7 +70,11 @@ class StructuredBatchSerializer(serializers.ModelSerializer):
             return None
         from django.db.models import Count
 
-        rows = list(batch.pool_items.values("member__profile__name", "member__profile__model", "status").annotate(count=Count("id")))
+        rows = list(
+            batch.pool_items.values("member__profile__name", "member__profile__model", "status").annotate(
+                count=Count("id")
+            )
+        )
         return {
             "pending": batch.pool_items.filter(status="PENDING").count(),
             "running": batch.pool_items.filter(status="RUNNING").count(),

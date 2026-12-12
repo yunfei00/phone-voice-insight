@@ -205,9 +205,11 @@ def _normalize_structured_payload(payload: dict[str, object], source_text: str) 
 
 
 def _owned_item(claim: tuple[int, str]) -> StructuredPoolItem | None:
-    return StructuredPoolItem.objects.select_for_update().filter(
-        pk=claim[0], lease_token=claim[1], status="RUNNING", lease_until__gt=timezone.now()
-    ).first()
+    return (
+        StructuredPoolItem.objects.select_for_update()
+        .filter(pk=claim[0], lease_token=claim[1], status="RUNNING", lease_until__gt=timezone.now())
+        .first()
+    )
 
 
 def _create_run(
@@ -383,7 +385,11 @@ def analyze_content(
                 feedback = "; ".join(result.errors) + "\n" + _taxonomy_retry_feedback(decoded)
             if result is not None and result.valid and result.payload is not None:
                 _persist_success(
-                    run, result.payload, response.latency_ms, response.prompt_tokens, response.completion_tokens,
+                    run,
+                    result.payload,
+                    response.latency_ms,
+                    response.prompt_tokens,
+                    response.completion_tokens,
                     pool_claim=pool_claim,
                 )
                 return run
@@ -391,7 +397,9 @@ def analyze_content(
     except AIProviderError as exc:
         _persist_failure(run, exc.code, exc.safe_message, pool_claim=pool_claim)
     except (ValueError, TypeError) as exc:
-        _persist_failure(run, "STRUCTURED_VALIDATION_FAILED", str(exc)[:500], response=last_response, pool_claim=pool_claim)
+        _persist_failure(
+            run, "STRUCTURED_VALIDATION_FAILED", str(exc)[:500], response=last_response, pool_claim=pool_claim
+        )
     except OSError as exc:
         _persist_failure(run, "PROMPT_FILE_ERROR", str(exc)[:500], pool_claim=pool_claim)
     return run
@@ -411,7 +419,9 @@ def _persist_success(
         item = _owned_item(pool_claim) if pool_claim else None
         if pool_claim and item is None:
             AnalysisRun.objects.filter(pk=run.pk, status=StructuredRunStatus.RUNNING).update(
-                status=StructuredRunStatus.FAILED, is_current=False, error_code="POOL_LEASE_LOST",
+                status=StructuredRunStatus.FAILED,
+                is_current=False,
+                error_code="POOL_LEASE_LOST",
                 completed_at=timezone.now(),
             )
             run.status = StructuredRunStatus.FAILED
