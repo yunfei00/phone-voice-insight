@@ -11,6 +11,7 @@ from unittest.mock import patch
 import httpx
 import pytest
 from django.contrib.auth import get_user_model
+from django.core.cache import cache
 from django.test import override_settings
 from django.utils import timezone
 from pydantic import ValidationError
@@ -546,6 +547,7 @@ def test_native_tool_plan_is_strictly_validated(api_client: APIClient) -> None:
 
 @override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
 def test_assistant_queries_two_calendar_periods(api_client: APIClient) -> None:
+    cache.clear()
     user = current_user(api_client)
     profile = create_profile(user)
     conversation = create_conversation(user, profile)
@@ -554,6 +556,7 @@ def test_assistant_queries_two_calendar_periods(api_client: APIClient) -> None:
         {"request_id": str(uuid.uuid4()), "content": "对比2026年10月和11月的主要问题"},
         format="json",
     )
+    assert response.status_code == 200
     assert consume_sse(response)[-1]["type"] == "done"
     message = conversation.messages.filter(role="ASSISTANT").get()
     assert len(message.tool_trace) == 2
@@ -564,6 +567,7 @@ def test_assistant_queries_two_calendar_periods(api_client: APIClient) -> None:
 
 @override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
 def test_assistant_keeps_multiple_native_tool_results(api_client: APIClient) -> None:
+    cache.clear()
     user = current_user(api_client)
     profile = create_profile(user)
     conversation = create_conversation(user, profile)
@@ -576,6 +580,7 @@ def test_assistant_keeps_multiple_native_tool_results(api_client: APIClient) -> 
             {"request_id": str(uuid.uuid4()), "content": "总结概况及主要问题"},
             format="json",
         )
+        assert response.status_code == 200
         assert consume_sse(response)[-1]["type"] == "done"
     message = conversation.messages.filter(role="ASSISTANT").get()
     assert len(message.tool_trace) == 2
