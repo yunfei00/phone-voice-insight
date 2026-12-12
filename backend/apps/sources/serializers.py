@@ -96,10 +96,9 @@ class SourceTargetSerializer(serializers.ModelSerializer):
     def update(self, instance: SourceTarget, validated_data: dict[str, object]) -> SourceTarget:
         old_config = instance.config_json
         new_config = validated_data.get("config_json", old_config)
-        scope_changed = (
-            {key: value for key, value in old_config.items() if key != "request_interval_seconds"}
-            != {key: value for key, value in new_config.items() if key != "request_interval_seconds"}
-        )
+        scope_changed = {key: value for key, value in old_config.items() if key != "request_interval_seconds"} != {
+            key: value for key, value in new_config.items() if key != "request_interval_seconds"
+        }
         if (
             instance.target_type in FORUM_TARGET_TYPES
             and (validated_data.get("is_active") is False or scope_changed)
