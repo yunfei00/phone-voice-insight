@@ -103,3 +103,36 @@ def test_shared_connection_is_bounded_and_does_not_ingest(
     assert again.status_code == 409
     assert again.data["code"] == "TEST_COOLDOWN"
     client.assert_not_called()
+
+
+@override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=True)
+def test_interval_edit_preserves_active_task_and_verified_baseline(
+    api_client: APIClient, shared_forum: SourceTarget
+) -> None:
+    url = f"/api/v1/source-targets/{shared_forum.pk}/"
+    assert api_client.patch(url, {"is_active": True}, format="json").status_code == 200
+    state = CollectionTargetState.objects.get(source_target=shared_forum)
+    state.full_verified = True
+    state.save(update_fields=("full_verified",))
+    task = CollectionTask.objects.create(
+        source_target=shared_forum,
+        task_type="INCREMENTAL",
+        status="RUNNING",
+        last_checkpoint={"phase": "discovery", "scanned_topic_pages": 10},
+    )
+    for invalid in (0, 2, 61, True, "5"):
+        response = api_client.patch(url, {"config_json": {"request_interval_seconds": invalid}}, format="json")
+        assert response.status_code == 400
+    response = api_client.patch(url, {"config_json": {"request_interval_seconds": 8}}, format="json")
+    assert response.status_code == 200
+    shared_forum.refresh_from_db()
+    state.refresh_from_db()
+    task.refresh_from_db()
+    assert shared_forum.config_json["request_interval_seconds"] == 8
+    assert state.full_verified
+    assert task.status == "RUNNING"
+    assert task.last_checkpoint["scanned_topic_pages"] == 10
+    response = api_client.patch(
+        url, {"config_json": {"request_interval_seconds": 8, "start_date": "2026-12-01"}}, format="json"
+    )
+    assert response.status_code == 400
