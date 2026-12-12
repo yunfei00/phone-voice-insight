@@ -156,6 +156,7 @@ export interface CollectionProgress {
   total_threads: number
   reused_threads: number
   failed_threads: number
+  blocked_threads?: number
 }
 
 export interface CollectionTask {
