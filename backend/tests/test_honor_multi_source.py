@@ -411,3 +411,63 @@ def test_complete_old_thread_skips_network_but_new_reply_is_collected(
     assert changed.known_threads == 1
     assert ReviewRecord.objects.filter(source=source, external_id="honor_post:102").exists()
     assert ReviewRecord.objects.get(source=source, external_id="thread:901").product_id == product.pk
+
+
+@pytest.mark.django_db
+@override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=True)
+def test_shared_complete_thread_with_pending_identity_reuses_saved_content(
+    product: Product, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(
+        "apps.collection.services.honor_full.shutil.disk_usage",
+        lambda _: SimpleNamespace(free=20 * 1024**3, used=40 * 1024**3, total=60 * 1024**3),
+    )
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    target = SourceTarget.objects.create(
+        source=source,
+        name="未知机型复用测试",
+        target_type="PRODUCT_FORUM",
+        target_url="https://club.honor.com/cn/forum-5268-1.html?filter=dateline",
+    )
+    requests: Counter[str] = Counter()
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        requests[path] += 1
+        if "forum-" in path:
+            html = """
+            <div id="fd_page_top"><a href="forum-5268-1.html?filter=dateline">1</a></div>
+            <div id="threadlisttableid" summary="forum_5268">
+            <div id="normalthread_902"><a class="list-tit" href="thread-902-1-1.html">反馈</a>
+            <span class="thd-comment">1</span></div></div>
+            """
+        else:
+            html = """
+            <h1 id="thread_subject">反馈</h1>
+            <div id="post_200"><div id="postmessage_200">信号差</div></div>
+            <div id="post_201"><div id="postmessage_201">回复内容</div></div>
+            """
+        return httpx.Response(200, text=html, headers={"Content-Type": "text/html"})
+
+    def fresh_collector(_: str) -> HonorClubCollector:
+        return HonorClubCollector(HonorClubClient(transport=httpx.MockTransport(serve), sleeper=lambda _: None))
+
+    monkeypatch.setattr("apps.collection.services.collection_runner.get_collector", fresh_collector)
+    thread_path = "/cn/thread-902-1-1.html"
+    initial = create_collection_task(source_target=target, task_type="FULL")
+    assert run_collection(initial.pk).completion_verified
+    assert PendingHonorReview.objects.filter(source_target=target).count() == 2
+    assert requests[thread_path] == 1
+    repeated = create_collection_task(source_target=target, task_type="FULL")
+    assert run_collection(repeated.pk).completion_verified
+    repeated.refresh_from_db()
+    assert requests[thread_path] == 1
+    assert repeated.verification_report["fast_skipped_threads"] == 1
+    assert repeated.known_threads == 1
+    assert PendingHonorReview.objects.filter(source_target=target).count() == 2
+
+    PendingHonorReview.objects.filter(source_target=target, payload__record_type="REPLY").delete()
+    repaired = create_collection_task(source_target=target, task_type="FULL")
+    assert run_collection(repaired.pk).completion_verified
+    assert requests[thread_path] == 2
+    assert PendingHonorReview.objects.filter(source_target=target).count() == 2
