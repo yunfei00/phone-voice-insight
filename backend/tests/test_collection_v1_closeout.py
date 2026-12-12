@@ -357,6 +357,12 @@ def test_smart_does_not_resume_older_checkpoint_after_newer_success(
 def test_resume_selected_cancelled_checkpoint_after_newer_partial_scan(
     source_target: SourceTarget, monkeypatch: pytest.MonkeyPatch, api_client: APIClient
 ) -> None:
+    from apps.sources.models import DataSource
+
+    source_target.source = DataSource.objects.get_or_create(
+        code="HONOR_CLUB", defaults={"name": "荣耀俱乐部", "source_type": "COMMUNITY"}
+    )[0]
+    source_target.save(update_fields=("source",))
     _mark_valid(source_target)
     monkeypatch.setattr(
         "apps.collection.views.enqueue_collection_task",
