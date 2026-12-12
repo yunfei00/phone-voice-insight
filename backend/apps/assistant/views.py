@@ -21,6 +21,8 @@ from rest_framework.request import Request
 from rest_framework.response import Response
 
 from apps.accounts.permissions import IsAdministrator
+from apps.analysis.models import StructuredPoolMember
+from apps.analysis.services.model_pool import member_status_rows
 from apps.assistant.models import (
     AssistantConversation,
     AssistantMessage,
@@ -69,6 +71,7 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
             {
                 "results": self.get_serializer(profiles, many=True).data,
                 "assistant_model_id": selection.profile_id if selection else None,
+                "structured_models": member_status_rows(),
                 "structured_model_id": AssistantModelSelection.objects.filter(slot="structured")
                 .values_list("profile_id", flat=True)
                 .first(),
@@ -101,14 +104,49 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=("post",), url_path="select-structured")
     def select_structured(self, request: Request) -> Response:
-        raw_id = request.data.get("model_id")
-        if not isinstance(raw_id, int) or isinstance(raw_id, bool):
-            return Response({"detail": "请选择已保存的模型。"}, status=status.HTTP_400_BAD_REQUEST)
-        profile = self.get_queryset().filter(pk=raw_id, is_active=True).first()
-        if profile is None:
+        raw = request.data.get("models")
+        if raw is None:
+            raw = [{"model_id": request.data.get("model_id")}]
+        if not isinstance(raw, list) or not 1 <= len(raw) <= 32:
+            return Response({"detail": "请选择1至32个已保存模型。"}, status=status.HTTP_400_BAD_REQUEST)
+        configs: dict[int, dict[str, int]] = {}
+        for item in raw:
+            if not isinstance(item, dict):
+                return Response({"detail": "模型配置不正确。"}, status=status.HTTP_400_BAD_REQUEST)
+            model_id = item.get("model_id")
+            concurrency = item.get("concurrency", 1)
+            rpm = item.get("requests_per_minute", 10)
+            priority = item.get("priority", 100)
+            if (
+                type(model_id) is not int
+                or model_id <= 0
+                or model_id in configs
+                or type(concurrency) is not int
+                or not 1 <= concurrency <= 8
+                or type(rpm) is not int
+                or not 1 <= rpm <= 120
+                or type(priority) is not int
+                or not 1 <= priority <= 1000
+            ):
+                return Response(
+                    {"detail": "模型重复或并发、限流、优先级参数无效。"}, status=status.HTTP_400_BAD_REQUEST
+                )
+            configs[model_id] = {"concurrency": concurrency, "requests_per_minute": rpm, "priority": priority}
+        if sum(item["concurrency"] for item in configs.values()) > 32:
+            return Response({"detail": "总并发不能超过32。"}, status=status.HTTP_400_BAD_REQUEST)
+        if self.get_queryset().filter(pk__in=configs, is_active=True).count() != len(configs):
             return Response({"detail": "模型不存在或已停用。"}, status=status.HTTP_400_BAD_REQUEST)
-        AssistantModelSelection.objects.update_or_create(slot="structured", defaults={"profile": profile})
-        return Response({"structured_model_id": profile.pk})
+        from django.db import transaction
+
+        with transaction.atomic():
+            # Preserve disabled members for historical attribution.
+            StructuredPoolMember.objects.exclude(profile_id__in=configs).update(enabled=False)
+            for model_id, config in configs.items():
+                StructuredPoolMember.objects.update_or_create(profile_id=model_id, defaults={**config, "enabled": True})
+            first_id = next(iter(configs))
+            AssistantModelSelection.objects.update_or_create(slot="structured", defaults={"profile_id": first_id})
+            AssistantModelSelection.objects.get_or_create(slot="structured-pool")
+        return Response({"structured_model_id": first_id, "structured_models": member_status_rows()})
 
     @action(detail=True, methods=("post",))
     def test(self, request: Request, pk: str | None = None) -> Response:  # noqa: ARG002

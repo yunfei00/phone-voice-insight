@@ -11,6 +11,7 @@ from django.utils import timezone
 
 from apps.accounts.models import UserAIConfiguration, UserRole
 from apps.analysis.models import AnalysisBatch, AnalysisRun
+from apps.analysis.services.model_pool import prepare_pool_batch
 from apps.analysis.tasks import run_structured_analysis_batch_task
 from apps.products.models import Product
 from apps.reviews.models import (
@@ -239,6 +240,7 @@ def run_automatic_pipeline(product_id: int, source_id: int | None = None) -> Aut
             cost_budget=None,
             status="PENDING",
         )
+        prepare_pool_batch(structured_batch.id, accepted_content_ids)
         run_structured_analysis_batch_task.delay(
             structured_batch.id,
             accepted_content_ids,

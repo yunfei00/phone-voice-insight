@@ -33,6 +33,10 @@ app.conf.beat_schedule = {
         "task": "dispatch_pending_structured_reviews",
         "schedule": 1800.0,
     },
+    "dispatch-structured-model-pool": {
+        "task": "dispatch_structured_pool",
+        "schedule": 15.0,
+    },
     "recover-stale-structured-batches": {
         "task": "recover_stale_structured_batches",
         "schedule": 300.0,

@@ -63,10 +63,27 @@ class ReviewCorrectionSerializer(serializers.Serializer):
 class StructuredBatchSerializer(serializers.ModelSerializer):
     product_name = serializers.CharField(source="product.name", read_only=True)
     source_name = serializers.CharField(source="source.name", read_only=True)
+    pool_progress = serializers.SerializerMethodField()
+
+    def get_pool_progress(self, batch: AnalysisBatch) -> dict[str, object] | None:
+        if not batch.pool_initialized:
+            return None
+        from django.db.models import Count
+
+        rows = list(
+            batch.pool_items.values("member__profile__name", "member__profile__model", "status").annotate(
+                count=Count("id")
+            )
+        )
+        return {
+            "pending": batch.pool_items.filter(status="PENDING").count(),
+            "running": batch.pool_items.filter(status="RUNNING").count(),
+            "models": rows,
+        }
 
     class Meta:
         model = AnalysisBatch
-        fields = "__all__"
+        exclude = ("pool_dispatch_token", "pool_dispatch_until")
 
 
 class StructuredBatchCreateSerializer(serializers.Serializer):

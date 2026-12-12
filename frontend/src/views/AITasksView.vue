@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import StructuredModelPoolStatus from '@/components/StructuredModelPoolStatus.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
@@ -81,6 +82,10 @@ function taskDescription(row: StructuredBatch): string {
     `失败 ${row.failed_count} 条`,
     `跳过 ${row.skipped_count} 条`,
   ]
+  if (row.pool_progress)
+    parts.push(
+      `模型池：待处理 ${row.pool_progress.pending} 条，执行中 ${row.pool_progress.running} 条`,
+    )
   if (remaining) parts.push(`尚未处理 ${remaining} 条`)
   if (row.skipped_count) parts.push('跳过可能来自人工排除或模型返回跳过状态')
   if (row.error_message) parts.push(`异常信息：${row.error_message}`)
@@ -355,6 +360,7 @@ onUnmounted(() => {
         <p>创建分析任务、查看处理进度和失败明细。</p>
       </div>
     </header>
+    <StructuredModelPoolStatus />
     <el-card shadow="never"
       ><div class="form">
         <el-select v-model="form.product_id" placeholder="选择机型"
@@ -375,7 +381,9 @@ onUnmounted(() => {
         advancedVisible ? '收起高级设置' : '展开高级设置'
       }}</el-button>
       <div v-if="advancedVisible" class="advanced-settings">
-        <label>最大并发 <el-input-number v-model="form.max_concurrency" :min="1" :max="8" /></label>
+        <label
+          >单模型兼容并发 <el-input-number v-model="form.max_concurrency" :min="1" :max="8"
+        /></label>
         <label
           >每分钟请求上限 <el-input-number v-model="form.requests_per_minute" :min="1" :max="120"
         /></label>

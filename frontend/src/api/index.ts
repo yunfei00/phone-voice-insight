@@ -33,6 +33,8 @@ import type {
   UserPayload,
   StructuredAnalysisV1,
   StructuredBatch,
+  StructuredModelPoolConfig,
+  StructuredModelPoolStatus,
   StructuredQuality,
   StructuredAggregates,
   AssistantConversation,
@@ -871,9 +873,13 @@ export const selectAssistantModel = async (modelId: number): Promise<void> => {
   await apiClient.post('/assistant/models/select-assistant/', { model_id: modelId })
 }
 
-export const selectStructuredModel = async (modelId: number): Promise<void> => {
-  await apiClient.post('/assistant/models/select-structured/', { model_id: modelId })
+export const selectStructuredModel = async (models: StructuredModelPoolConfig[]): Promise<void> => {
+  await apiClient.post('/assistant/models/select-structured/', { models })
 }
+
+export const getStructuredModelPool = async (): Promise<{ models: StructuredModelPoolStatus[] }> =>
+  (await apiClient.get<{ models: StructuredModelPoolStatus[] }>('/structured-batches/model-pool/'))
+    .data
 
 export const getAssistantModels = async (): Promise<AssistantModelList> =>
   (await apiClient.get<AssistantModelList>('/assistant/models/')).data

@@ -85,7 +85,11 @@ async function saveSharedEdit(): Promise<void> {
     ElMessage.warning('开始日期不能晚于截止日期')
     return
   }
-  if (!Number.isInteger(sharedForm.interval) || sharedForm.interval < 3 || sharedForm.interval > 60) {
+  if (
+    !Number.isInteger(sharedForm.interval) ||
+    sharedForm.interval < 3 ||
+    sharedForm.interval > 60
+  ) {
     ElMessage.warning('采集间隔必须为 3 至 60 秒的整数')
     return
   }
@@ -267,7 +271,11 @@ function canResumeHistory(task: CollectionTask): boolean {
 }
 
 async function resumeHistory(task: CollectionTask): Promise<void> {
-  if (targets.value.some((target) => target.source_target === task.source_target && target.active_task)) {
+  if (
+    targets.value.some(
+      (target) => target.source_target === task.source_target && target.active_task,
+    )
+  ) {
     ElMessage.warning('请先停止当前活动任务，确认已取消后再恢复历史任务')
     return
   }
@@ -1317,11 +1325,7 @@ onUnmounted(stopPolling)
         <el-table-column label="操作" width="150" fixed="right">
           <template #default="{ row }: { row: CollectionTask }">
             <el-button link type="primary" @click="selectedTask = row">详情</el-button>
-            <el-button
-              v-if="canResumeHistory(row)"
-              link
-              type="primary"
-              @click="resumeHistory(row)"
+            <el-button v-if="canResumeHistory(row)" link type="primary" @click="resumeHistory(row)"
               >继续采集</el-button
             >
           </template>

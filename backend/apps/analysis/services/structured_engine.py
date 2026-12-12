@@ -18,7 +18,7 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from apps.analysis.models import AnalysisRun, OpinionAspect, StructuredAnalysis, StructuredRunStatus
+from apps.analysis.models import AnalysisRun, OpinionAspect, StructuredAnalysis, StructuredPoolItem, StructuredRunStatus
 from apps.reviews.models import ReviewRecord
 
 PROMPT_VERSION = "structured_analysis_v1"
@@ -204,12 +204,28 @@ def _normalize_structured_payload(payload: dict[str, object], source_text: str) 
     return payload
 
 
+def _owned_item(claim: tuple[int, str]) -> StructuredPoolItem | None:
+    return (
+        StructuredPoolItem.objects.select_for_update()
+        .filter(pk=claim[0], lease_token=claim[1], status="RUNNING", lease_until__gt=timezone.now())
+        .first()
+    )
+
+
 def _create_run(
-    review: ReviewRecord, provider: AIProvider, *, force: bool, batch_id: int | None
+    review: ReviewRecord,
+    provider: AIProvider,
+    *,
+    force: bool,
+    batch_id: int | None,
+    pool_claim: tuple[int, str] | None = None,
 ) -> tuple[AnalysisRun, bool]:
     input_hash, configuration_hash = _identity(review, provider)
     with transaction.atomic():
         ReviewRecord.objects.select_for_update().get(pk=review.pk)
+        item = _owned_item(pool_claim) if pool_claim else None
+        if pool_claim and item is None:
+            raise AIProviderError("POOL_LEASE_LOST", "Work item lease expired")
         current = AnalysisRun.objects.filter(
             content=review, configuration_hash=configuration_hash, is_current=True
         ).first()
@@ -231,6 +247,9 @@ def _create_run(
             configuration_hash=configuration_hash,
             started_at=timezone.now(),
         )
+        if item:
+            item.run = run
+            item.save(update_fields=("run",))
     return run, True
 
 
@@ -335,9 +354,10 @@ def analyze_content(
     force: bool = False,
     max_retries: int = 1,
     batch_id: int | None = None,
+    pool_claim: tuple[int, str] | None = None,
 ) -> AnalysisRun:
     review = ReviewRecord.objects.select_related("product", "source").get(pk=content_id)
-    run, should_execute = _create_run(review, provider, force=force, batch_id=batch_id)
+    run, should_execute = _create_run(review, provider, force=force, batch_id=batch_id, pool_claim=pool_claim)
     if not should_execute:
         return run
     feedback = ""
@@ -346,7 +366,7 @@ def analyze_content(
         if len(review.content) > 3000:
             payload, latency, prompt_tokens, completion_tokens = _analyze_long_text(review, provider)
             run.attempt_count = 1
-            _persist_success(run, payload, latency, prompt_tokens, completion_tokens)
+            _persist_success(run, payload, latency, prompt_tokens, completion_tokens, pool_claim=pool_claim)
             return run
         for attempt in range(max_retries + 1):
             run.attempt_count = attempt + 1
@@ -365,16 +385,23 @@ def analyze_content(
                 feedback = "; ".join(result.errors) + "\n" + _taxonomy_retry_feedback(decoded)
             if result is not None and result.valid and result.payload is not None:
                 _persist_success(
-                    run, result.payload, response.latency_ms, response.prompt_tokens, response.completion_tokens
+                    run,
+                    result.payload,
+                    response.latency_ms,
+                    response.prompt_tokens,
+                    response.completion_tokens,
+                    pool_claim=pool_claim,
                 )
                 return run
         raise ValueError(feedback or "STRUCTURED_VALIDATION_FAILED")
     except AIProviderError as exc:
-        _persist_failure(run, exc.code, exc.safe_message)
+        _persist_failure(run, exc.code, exc.safe_message, pool_claim=pool_claim)
     except (ValueError, TypeError) as exc:
-        _persist_failure(run, "STRUCTURED_VALIDATION_FAILED", str(exc)[:500], response=last_response)
+        _persist_failure(
+            run, "STRUCTURED_VALIDATION_FAILED", str(exc)[:500], response=last_response, pool_claim=pool_claim
+        )
     except OSError as exc:
-        _persist_failure(run, "PROMPT_FILE_ERROR", str(exc)[:500])
+        _persist_failure(run, "PROMPT_FILE_ERROR", str(exc)[:500], pool_claim=pool_claim)
     return run
 
 
@@ -384,8 +411,22 @@ def _persist_success(
     latency_ms: int,
     input_tokens: int | None,
     output_tokens: int | None,
+    *,
+    pool_claim: tuple[int, str] | None = None,
 ) -> None:
     with transaction.atomic():
+        ReviewRecord.objects.select_for_update().get(pk=run.content_id)
+        item = _owned_item(pool_claim) if pool_claim else None
+        if pool_claim and item is None:
+            AnalysisRun.objects.filter(pk=run.pk, status=StructuredRunStatus.RUNNING).update(
+                status=StructuredRunStatus.FAILED,
+                is_current=False,
+                error_code="POOL_LEASE_LOST",
+                completed_at=timezone.now(),
+            )
+            run.status = StructuredRunStatus.FAILED
+            run.error_code = "POOL_LEASE_LOST"
+            return
         AnalysisRun.objects.filter(content_id=run.content_id, is_current=True).exclude(pk=run.pk).update(
             is_current=False
         )
@@ -413,11 +454,25 @@ def _persist_success(
         run.error_code = ""
         run.error_message = ""
         run.save()
+        if item:
+            item.status = "SUCCESS"
+            item.run = run
+            item.lease_until = None
+            item.lease_token = ""
+            item.error_code = ""
+            item.save(update_fields=("status", "run", "lease_until", "lease_token", "error_code"))
 
 
-def _persist_failure(run: AnalysisRun, code: str, message: str, *, response: AIProviderResponse | None = None) -> None:
+def _persist_failure(
+    run: AnalysisRun,
+    code: str,
+    message: str,
+    *,
+    response: AIProviderResponse | None = None,
+    pool_claim: tuple[int, str] | None = None,
+) -> None:
     run.status = StructuredRunStatus.FAILED
-    run.is_current = (
+    run.is_current = not pool_claim and (
         not AnalysisRun.objects.filter(content_id=run.content_id, is_current=True).exclude(pk=run.pk).exists()
     )
     run.error_code = code
@@ -427,4 +482,11 @@ def _persist_failure(run: AnalysisRun, code: str, message: str, *, response: AIP
         run.input_tokens = response.prompt_tokens
         run.output_tokens = response.completion_tokens
     run.completed_at = timezone.now()
-    run.save()
+    if pool_claim:
+        with transaction.atomic():
+            ReviewRecord.objects.select_for_update().get(pk=run.content_id)
+            if _owned_item(pool_claim) is None:
+                return
+            run.save()
+    else:
+        run.save()

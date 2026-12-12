@@ -9,6 +9,7 @@ from typing import Any
 
 from celery import shared_task
 from django.conf import settings
+from django.core.cache import cache
 from django.utils import timezone
 
 from apps.accounts.ai_service import get_user_ai_provider
@@ -20,6 +21,7 @@ from apps.analysis.models import (
     StructuredRunStatus,
 )
 from apps.analysis.services.analysis_runner import error_counts, run_analysis_batch
+from apps.analysis.services.model_pool import pool_configured, prepare_pool_batch, recover_expired_items, run_pool_batch
 from apps.analysis.services.structured_engine import analyze_content
 from apps.reviews.models import AnalysisCorpusItem
 
@@ -68,6 +70,10 @@ def run_structured_analysis_batch_task(
         batch.error_message = "BATCH_OWNER_MISSING"
         batch.save()
         return {"batch_id": batch_id, "status": batch.status}
+    if batch.pool_initialized or prepare_pool_batch(
+        batch_id, content_ids, force=force_reclassify, max_retries=max_retries
+    ):
+        return _run_pool_cycle(batch_id)
     if retry_failed:
         previous = (
             AnalysisRun.objects.filter(
@@ -186,6 +192,51 @@ def run_structured_analysis_batch_task(
     return {"batch_id": batch.id, "status": batch.status, "success": batch.success_count, "failed": batch.failed_count}
 
 
+def _run_pool_cycle(batch_id: int) -> dict[str, Any]:
+    cache.delete(f"structured-pool-dispatch:{batch_id}")
+    result = run_pool_batch(batch_id)
+    if result.get("status") in (AnalysisBatchStatus.SUCCESS, AnalysisBatchStatus.PARTIAL):
+        batch = AnalysisBatch.objects.get(pk=batch_id)
+        if batch.corpus_version == "structured-reclass-v2":
+            last_id = batch.pool_items.order_by("-content_id").values_list("content_id", flat=True).first()
+            if last_id is not None:
+                continue_historical_reclassification.delay(batch.created_by_id, batch.requested_count, after_id=last_id)
+    return result
+
+
+@shared_task(name="run_structured_pool_cycle")
+def run_structured_pool_cycle(batch_id: int) -> dict[str, Any]:
+    return _run_pool_cycle(batch_id)
+
+
+@shared_task(name="dispatch_structured_pool")
+def dispatch_structured_pool() -> dict[str, int]:
+    from django.db.models import Q
+
+    recovered = recover_expired_items()
+    batch_ids = list(
+        AnalysisBatch.objects.filter(
+            pool_initialized=True, status__in=(AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING)
+        )
+        .filter(Q(pool_dispatch_until__isnull=True) | Q(pool_dispatch_until__lte=timezone.now()))
+        .order_by("updated_at")
+        .values_list("id", flat=True)[:20]
+    )
+    queued = 0
+    for batch_id in batch_ids:
+        key = f"structured-pool-dispatch:{batch_id}"
+        if not cache.add(key, "1", timeout=120):
+            continue
+        try:
+            run_structured_pool_cycle.delay(batch_id)
+        except Exception:
+            cache.delete(key)
+            logger.exception("structured_pool_dispatch_failed batch_id=%s", batch_id)
+        else:
+            queued += 1
+    return {"queued": queued, "recovered": recovered}
+
+
 @shared_task(name="dispatch_pending_structured_reviews")
 def dispatch_pending_structured_reviews(user_id: int | None = None, product_id: int | None = None) -> dict[str, Any]:
     """Queue one bounded chunk per invocation; Celery Beat can call this periodically.
@@ -214,7 +265,7 @@ def dispatch_pending_structured_reviews(user_id: int | None = None, product_id: 
         )
         for user in users:
             try:
-                provider = get_user_ai_provider(user)
+                provider = None if pool_configured() else get_user_ai_provider(user)
             except Exception as exc:
                 if user_id:
                     return {"queued": 0, "error_code": "AI_NOT_CONFIGURED", "detail": str(exc)[:200]}
@@ -234,15 +285,17 @@ def dispatch_pending_structured_reviews(user_id: int | None = None, product_id: 
             ).values("content_id")
             # Retry model failures on later dispatch cycles, but never loop forever.
             # Count historical runs because each retry replaces the current run.
-            from django.db.models import Count
+            from django.db.models import Count, F
 
-            failed = (
-                AnalysisRun.objects.filter(
-                    status=StructuredRunStatus.FAILED,
-                    provider=provider.provider_name,
-                    model=provider.model,
+            failed_runs = AnalysisRun.objects.filter(status=StructuredRunStatus.FAILED)
+            if provider:
+                failed_runs = failed_runs.filter(provider=provider.provider_name, model=provider.model)
+            else:
+                failed_runs = failed_runs.filter(
+                    batch__pool_items__status="FAILED", batch__pool_items__content_id=F("content_id")
                 )
-                .values("content_id")
+            failed = (
+                failed_runs.values("content_id")
                 .annotate(failures=Count("id"))
                 .filter(failures__gte=3)
                 .values("content_id")
@@ -270,8 +323,8 @@ def dispatch_pending_structured_reviews(user_id: int | None = None, product_id: 
                 product_id=first.product_id,
                 source_id=first.source_id,
                 corpus_version="structured-v1",
-                provider=provider.provider_name,
-                model_name=provider.model,
+                provider=provider.provider_name if provider else "MODEL_POOL",
+                model_name=provider.model if provider else "多模型调度池",
                 prompt_version="structured_analysis_v1",
                 requested_count=len(ids),
                 dry_run=False,
@@ -281,6 +334,7 @@ def dispatch_pending_structured_reviews(user_id: int | None = None, product_id: 
                 total_tokens=0,
             )
             try:
+                prepare_pool_batch(batch.id, ids)
                 task = run_structured_analysis_batch_task.delay(batch.id, ids)
             except Exception as exc:
                 batch.status = AnalysisBatchStatus.FAILED
@@ -305,6 +359,7 @@ def recover_stale_structured_batches() -> int:
         prompt_version="structured_analysis_v1",
         status__in=(AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING),
         updated_at__lt=cutoff,
+        pool_initialized=False,
     )
     return stale.update(
         status=AnalysisBatchStatus.FAILED,
@@ -360,6 +415,7 @@ def continue_historical_reclassification(user_id: int, chunk_size: int = 100, af
             status=AnalysisBatchStatus.PENDING,
             total_tokens=0,
         )
+        prepare_pool_batch(batch.id, ids, force=True)
         transaction.on_commit(
             lambda: run_structured_analysis_batch_task.delay(batch.id, ids, force_reclassify=True, max_retries=1)
         )

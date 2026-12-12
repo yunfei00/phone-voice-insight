@@ -30,6 +30,7 @@ from apps.analysis.models import (
     StructuredManualDisposition,
     StructuredRunStatus,
 )
+from apps.analysis.services.model_pool import member_status_rows, pool_configured, prepare_pool_batch
 from apps.analysis.structured_serializers import (
     AnalysisRunSerializer,
     OpinionAspectSerializer,
@@ -405,6 +406,10 @@ class StructuredBatchViewSet(ViewSet):
         )
         celery_task_id = None
         if not values["dry_run"]:
+            prepare_pool_batch(
+                batch.id, content_ids, force=values.get("force_reclassify", False), max_retries=values["max_retries"]
+            )
+            batch.refresh_from_db()
             result = run_structured_analysis_batch_task.delay(
                 batch.id,
                 content_ids,
@@ -421,6 +426,10 @@ class StructuredBatchViewSet(ViewSet):
             },
             status=status.HTTP_201_CREATED,
         )
+
+    @action(detail=False, methods=("get",), url_path="model-pool")
+    def model_pool(self, _request: Request) -> Response:
+        return Response({"models": member_status_rows()})
 
     @action(detail=False, methods=("get",), url_path="progress")
     def progress(self, request: Request) -> Response:
@@ -516,7 +525,7 @@ class StructuredBatchViewSet(ViewSet):
             ).exists():
                 return Response({"error_code": "ANALYSIS_ALREADY_RUNNING"}, status=status.HTTP_409_CONFLICT)
             try:
-                provider = get_user_ai_provider(user)
+                provider = None if pool_configured() else get_user_ai_provider(user)
             except Exception:
                 return Response({"error_code": "AI_NOT_CONFIGURED"}, status=status.HTTP_400_BAD_REQUEST)
             completed = AnalysisRun.objects.filter(
@@ -541,8 +550,8 @@ class StructuredBatchViewSet(ViewSet):
                     product_id=product_id,
                     source_id=source_id,
                     corpus_version="structured-v1",
-                    provider=provider.provider_name,
-                    model_name=provider.model,
+                    provider=provider.provider_name if provider else "MODEL_POOL",
+                    model_name=provider.model if provider else "多模型调度池",
                     prompt_version="structured_analysis_v1",
                     requested_count=len(ids),
                     dry_run=False,
@@ -552,6 +561,7 @@ class StructuredBatchViewSet(ViewSet):
                     total_tokens=0,
                 )
                 try:
+                    prepare_pool_batch(batch.id, ids)
                     run_structured_analysis_batch_task.delay(batch.id, ids)
                 except Exception as exc:
                     batch.status = AnalysisBatchStatus.FAILED
@@ -612,19 +622,25 @@ class StructuredBatchViewSet(ViewSet):
     def cancel(self, _request: Request, pk: str | None = None) -> Response:
         assert pk is not None
         batch = AnalysisBatch.objects.get(pk=pk)
-        if batch.status in (AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING, AnalysisBatchStatus.PAUSED):
-            batch.status = AnalysisBatchStatus.CANCELLED
-            batch.cancelled_at = timezone.now()
-            batch.save()
+        AnalysisBatch.objects.filter(
+            pk=pk, status__in=(AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING, AnalysisBatchStatus.PAUSED)
+        ).update(
+            status=AnalysisBatchStatus.CANCELLED,
+            cancelled_at=timezone.now(),
+            finished_at=timezone.now(),
+            updated_at=timezone.now(),
+        )
+        batch.refresh_from_db()
         return Response(StructuredBatchSerializer(batch).data)
 
     @action(detail=True, methods=("post",))
     def pause(self, _request: Request, pk: str | None = None) -> Response:
         assert pk is not None
         batch = AnalysisBatch.objects.get(pk=pk)
-        if batch.status in (AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING):
-            batch.status = AnalysisBatchStatus.PAUSED
-            batch.save()
+        AnalysisBatch.objects.filter(
+            pk=pk, status__in=(AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING)
+        ).update(status=AnalysisBatchStatus.PAUSED, updated_at=timezone.now())
+        batch.refresh_from_db()
         return Response(StructuredBatchSerializer(batch).data)
 
     @action(detail=True, methods=("post",))
@@ -633,6 +649,12 @@ class StructuredBatchViewSet(ViewSet):
         batch = AnalysisBatch.objects.get(pk=pk)
         if batch.status != AnalysisBatchStatus.PAUSED:
             return Response({"error_code": "BATCH_NOT_PAUSED"}, status=status.HTTP_409_CONFLICT)
+        if batch.pool_initialized:
+            batch.status = AnalysisBatchStatus.PENDING
+            batch.finished_at = None
+            batch.save(update_fields=("status", "finished_at", "updated_at"))
+            result = run_structured_analysis_batch_task.delay(batch.id, [])
+            return Response({"batch": StructuredBatchSerializer(batch).data, "celery_task_id": result.id})
         processed = AnalysisRun.objects.filter(batch=batch).values_list("content_id", flat=True)
         remaining_ids = list(
             ReviewRecord.objects.filter(product=batch.product, source=batch.source)
@@ -656,13 +678,22 @@ class StructuredBatchViewSet(ViewSet):
             ):
                 return Response({"error_code": "BATCH_BUSY"}, status=status.HTTP_409_CONFLICT)
             manual_ids = StructuredManualDisposition.objects.values("content_id")
-            failed_ids = list(
-                AnalysisRun.objects.filter(batch=original, is_current=True, status=StructuredRunStatus.FAILED)
-                .exclude(content_id__in=manual_ids)
-                .order_by("content_id")
-                .values_list("content_id", flat=True)
-                .distinct()
-            )
+            if original.pool_initialized:
+                items = original.pool_items.filter(status="FAILED").exclude(content_id__in=manual_ids)
+                failed_ids = list(items.values_list("content_id", flat=True))
+                if not failed_ids:
+                    return Response({"error_code": "NO_FAILED_ITEMS"}, status=status.HTTP_409_CONFLICT)
+                items.update(status="PENDING", quality_failures=0, attempted_members=[], error_code="")
+                original.failed_count = max(0, original.failed_count - len(failed_ids))
+                original.save(update_fields=("failed_count", "updated_at"))
+            else:
+                failed_ids = list(
+                    AnalysisRun.objects.filter(batch=original, is_current=True, status=StructuredRunStatus.FAILED)
+                    .exclude(content_id__in=manual_ids)
+                    .order_by("content_id")
+                    .values_list("content_id", flat=True)
+                    .distinct()
+                )
             if not failed_ids:
                 return Response({"error_code": "NO_FAILED_ITEMS"}, status=status.HTTP_409_CONFLICT)
             original.retry_count += 1

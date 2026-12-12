@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { FormInstance, FormRules } from 'element-plus'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
   getPersonalAIConfiguration,
@@ -18,14 +18,33 @@ import {
   savePersonalAIConfiguration,
   testPersonalAIConfiguration,
 } from '@/api'
-import type { AIConfigurationPayload, AssistantModelList, AssistantModelProfile } from '@/types/api'
+import type {
+  AIConfigurationPayload,
+  AssistantModelList,
+  AssistantModelProfile,
+  StructuredModelPoolConfig,
+} from '@/types/api'
 import { useAuthStore } from '@/stores/auth'
 
 const auth = useAuthStore()
 const assistantModels = ref<AssistantModelList>()
 const selectedProfileId = ref<number | null>(null)
 const assistantSelection = ref<number | null>(null)
-const structuredSelection = ref<number | null>(null)
+const structuredSelection = ref<number[]>([])
+const structuredOptions = reactive<Record<number, StructuredModelPoolConfig>>({})
+const totalPoolConcurrency = computed(() =>
+  structuredSelection.value.reduce((sum, id) => sum + (structuredOptions[id]?.concurrency ?? 1), 0),
+)
+function syncStructuredOptions(ids: number[]): void {
+  for (const id of ids) {
+    structuredOptions[id] ??= {
+      model_id: id,
+      concurrency: 1,
+      requests_per_minute: 10,
+      priority: 100,
+    }
+  }
+}
 const assigning = ref(false)
 const loading = ref(false)
 const saving = ref(false)
@@ -177,12 +196,18 @@ async function assignAssistantModel(): Promise<void> {
 }
 
 async function assignStructuredModel(): Promise<void> {
-  if (structuredSelection.value === null) return
+  if (!structuredSelection.value.length || totalPoolConcurrency.value > 32) {
+    ElMessage.warning('至少选择一个模型，总并发不得超过32')
+    return
+  }
+  syncStructuredOptions(structuredSelection.value)
   assigning.value = true
   try {
-    await selectStructuredModel(structuredSelection.value)
+    await selectStructuredModel(
+      structuredSelection.value.map((id) => ({ ...structuredOptions[id] })),
+    )
     await loadAssistantModels()
-    ElMessage.success('结构化分析任务将使用此模型')
+    ElMessage.success('结构化分析模型池已更新，任务自动分配给可用模型')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '分配模型失败')
   } finally {
@@ -296,7 +321,21 @@ async function loadAssistantModels(): Promise<void> {
   if (auth.isAdmin) {
     assistantModels.value = await getAssistantModels()
     assistantSelection.value = assistantModels.value.assistant_model_id
-    structuredSelection.value = assistantModels.value.structured_model_id
+    const selected = assistantModels.value.structured_models || []
+    structuredSelection.value = selected.length
+      ? selected.map((item) => item.model_id)
+      : assistantModels.value.structured_model_id
+        ? [assistantModels.value.structured_model_id]
+        : []
+    syncStructuredOptions(structuredSelection.value)
+    for (const item of selected) {
+      structuredOptions[item.model_id] = {
+        model_id: item.model_id,
+        concurrency: item.concurrency,
+        requests_per_minute: item.requests_per_minute,
+        priority: item.priority,
+      }
+    }
   }
 }
 
@@ -312,7 +351,7 @@ onMounted(() => {
       <div>
         <h1 class="page-title">AI 配置 · 模型管理</h1>
         <p class="page-description">
-          统一管理模型连接参数；管理员分别指定智能助手与结构化分析模型；未指定结构化模型时沿用任务创建者的个人默认模型。
+          统一管理模型连接参数；结构化分析可启用多个模型并行处理，智能助手仍使用单独指定的模型。
         </p>
       </div>
       <el-tag :type="configured ? 'success' : 'warning'">
@@ -350,7 +389,15 @@ onMounted(() => {
         <el-divider />
         <h3>AI 结构化分析 / AI 任务中心使用模型</h3>
         <div class="model-actions">
-          <el-select v-model="structuredSelection" placeholder="选择分析模型" style="width: 300px">
+          <el-select
+            v-model="structuredSelection"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="选择一个或多个分析模型"
+            style="width: 100%"
+            @change="syncStructuredOptions"
+          >
             <el-option
               v-for="item in assistantModels?.results.filter((profile) => profile.is_active)"
               :key="item.id"
@@ -359,8 +406,38 @@ onMounted(() => {
             />
           </el-select>
           <el-button type="primary" :loading="assigning" @click="assignStructuredModel"
-            >设为结构化分析模型</el-button
+            >保存分析模型池</el-button
           >
+        </div>
+        <p>可用模型动态领取任务，离线或限流时自动冷却并切换其他已选模型。</p>
+        <p>
+          已选 {{ structuredSelection.length }} 个模型，总并发
+          {{ totalPoolConcurrency }}（上限32）。
+        </p>
+        <div v-for="id in structuredSelection" :key="id" class="pool-member-config">
+          <template v-if="structuredOptions[id]">
+            <strong>{{
+              assistantModels?.results.find((item) => item.id === id)?.name || id
+            }}</strong>
+            <label>
+              并发数
+              <el-input-number
+                v-model="structuredOptions[id].concurrency"
+                :min="1"
+                :max="8"
+                size="small"
+              />
+            </label>
+            <label>
+              每分钟请求上限
+              <el-input-number
+                v-model="structuredOptions[id].requests_per_minute"
+                :min="1"
+                :max="120"
+                size="small"
+              />
+            </label>
+          </template>
         </div>
         <h3>智能助手使用模型</h3>
         <div class="model-actions">
@@ -506,6 +583,19 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.pool-member-config {
+  display: grid;
+  gap: 8px;
+  padding: 10px 0;
+  border-bottom: 1px solid var(--el-border-color);
+}
+.pool-member-config label {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
 .model-library {
   margin-bottom: 18px;
 }
