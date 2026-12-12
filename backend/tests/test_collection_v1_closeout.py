@@ -14,7 +14,13 @@ from django.utils import timezone
 from rest_framework.test import APIClient
 
 from apps.accounts.models import UserProfile, UserRole
-from apps.collection.models import CollectionStatus, CollectionTargetState, CollectionTargetStatus, CollectionTask
+from apps.collection.models import (
+    CollectionDiscoveredThread,
+    CollectionStatus,
+    CollectionTargetState,
+    CollectionTargetStatus,
+    CollectionTask,
+)
 from apps.collection.services.smart_collection import SmartCollectionRejected, start_smart_collection
 from apps.products.models import Product
 from apps.reviews.models import ReviewRecord
@@ -248,3 +254,65 @@ def test_backfill_only_uses_reliable_raw_metadata(source_target: SourceTarget, p
     assert review.published_at == datetime(2026, 10, 27, 15, 30, tzinfo=ZoneInfo("Asia/Shanghai"))
     assert review.source_region == "陕西"
     assert review.region_evidence == "public_ip_region"
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("status", [CollectionStatus.CANCELLED, CollectionStatus.FAILED])
+def test_smart_resume_preserves_discovery_and_completed_threads(
+    source_target: SourceTarget, monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    _mark_valid(source_target)
+    monkeypatch.setattr(
+        "apps.collection.tasks.enqueue_collection_task",
+        lambda _task_id, **_kwargs: type("R", (), {"id": "x"})(),
+    )
+    first = start_smart_collection(source_target.id).task
+    first.status = status
+    first.last_checkpoint = {
+        "phase": "collection",
+        "scanned_topic_pages": 100,
+        "expected_topic_pages": 100,
+    }
+    first.save(update_fields=("status", "last_checkpoint"))
+    for index in range(2):
+        CollectionDiscoveredThread.objects.create(
+            task=first,
+            thread_id=str(index + 100),
+            thread_url=f"https://club.honor.com/cn/thread-{index + 100}-1-1.html",
+            topic_page=1,
+            status="SUCCESS" if index == 0 else "PENDING",
+            next_reply_page=3 if index == 0 else 2,
+            expected_reply_pages=2,
+        )
+    resumed = start_smart_collection(source_target.id)
+    assert resumed.recovered
+    assert resumed.task.pk == first.pk
+    assert resumed.task.status == CollectionStatus.PENDING
+    assert resumed.task.last_checkpoint == first.last_checkpoint
+    assert resumed.task.discovered_threads.filter(status="SUCCESS", next_reply_page=3).count() == 1
+    assert resumed.task.discovered_threads.filter(status="PENDING", next_reply_page=2).count() == 1
+    assert CollectionTask.objects.filter(source_target=source_target).count() == 1
+
+
+@pytest.mark.django_db
+def test_smart_does_not_resume_historical_backfill(
+    source_target: SourceTarget, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _mark_valid(source_target)
+    monkeypatch.setattr(
+        "apps.collection.tasks.enqueue_collection_task",
+        lambda _task_id, **_kwargs: type("R", (), {"id": "x"})(),
+    )
+    history = start_smart_collection(source_target.id).task
+    history.status = CollectionStatus.CANCELLED
+    history.last_checkpoint = {"phase": "collection", "historical_backfill": True}
+    history.save(update_fields=("status", "last_checkpoint"))
+    CollectionDiscoveredThread.objects.create(
+        task=history,
+        thread_id="100",
+        thread_url="https://club.honor.com/cn/thread-100-1-1.html",
+        topic_page=1,
+    )
+    result = start_smart_collection(source_target.id)
+    assert not result.recovered
+    assert result.task.pk != history.pk
