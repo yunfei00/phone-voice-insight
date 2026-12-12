@@ -605,11 +605,7 @@ def run_honor_full_chunk(
                         and str(item.thread_id) in known_blocked_info_threads
                     )
                 )
-                item.status = (
-                    DiscoveryStatus.BLOCKED_SKIPPED
-                    if access_blocked
-                    else DiscoveryStatus.FAILED
-                )
+                item.status = DiscoveryStatus.BLOCKED_SKIPPED if access_blocked else DiscoveryStatus.FAILED
                 item.last_error = f"{error_code}: {exc}"
                 if item.status != DiscoveryStatus.BLOCKED_SKIPPED:
                     failed += 1
