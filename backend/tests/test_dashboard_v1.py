@@ -131,6 +131,7 @@ def second_product(product):  # type: ignore[no-untyped-def]
         normalized_name="HONOR_POWER",
         series="Power",
         is_active=True,
+        show_in_dashboard=True,
     )
 
 
@@ -348,3 +349,38 @@ def test_non_admin_operations_are_sanitized(redis_factory, celery_app):  # type:
 def test_anonymous_dashboard_access_is_denied() -> None:
     response = APIClient().get("/api/v1/dashboard/overview/")
     assert response.status_code in (401, 403)
+
+
+@pytest.mark.django_db
+def test_dashboard_visibility_is_independent_and_enforced(api_client, dashboard_data, product, second_product):  # type: ignore[no-untyped-def]
+    assert api_client.patch(f"/api/v1/products/{second_product.pk}/", {"show_in_dashboard": False}, format="json").status_code == 200
+    second_product.refresh_from_db()
+    assert second_product.is_active
+    assert ReviewRecord.objects.filter(product=second_product).exists()
+    user = get_user_model().objects.create_user(username="scope-viewer", password="password")
+    UserProfile.objects.create(user=user, role=UserRole.VIEWER)
+    client = APIClient()
+    client.force_authenticate(user=user)
+    for caller in (api_client, client):
+        overview_response = caller.get("/api/v1/dashboard/overview/", {"_dashboard_scope": "false"})
+        assert overview_response.status_code == 200
+        assert overview_response.data["raw_feedback"] == 3
+        assert overview_response.data["ai_analyzed"] == 1
+        hidden = caller.get("/api/v1/dashboard/overview/", {"product_id": second_product.pk})
+        assert hidden.data["raw_feedback"] == 0
+        products = caller.get("/api/v1/dashboard/products/").data["results"]
+        assert {row["product_id"] for row in products} == {product.pk}
+        assert caller.get(f"/api/v1/dashboard/issues/{second_product.pk}:NET.CELLULAR/").status_code == 404
+        assert caller.get("/api/v1/dashboard/comparison/", {"left_product_id": product.pk, "right_product_id": second_product.pk}).status_code == 400
+        communication = caller.get("/api/v1/structured-analyses/communication/", {"product": second_product.pk})
+        assert communication.status_code == 200
+        assert communication.data["content_count"] == 0
+    assert client.get(f"/api/v1/products/{second_product.pk}/").status_code == 404
+    assert client.patch(f"/api/v1/products/{product.pk}/", {"show_in_dashboard": False}, format="json").status_code == 403
+    assert client.get("/api/v1/reviews/").status_code == 403
+    assert client.get("/api/v1/assistant/conversations/").status_code == 403
+    assert client.get("/api/v1/page-preferences/products/").status_code == 403
+    assert api_client.put("/api/v1/page-preferences/products/", {"entry": "configured", "visibility": "shown", "page_size": "10"}, format="json").status_code == 200
+    assert api_client.get("/api/v1/page-preferences/products/").data["entry"] == "configured"
+    assert api_client.patch(f"/api/v1/products/{second_product.pk}/", {"show_in_dashboard": True}, format="json").status_code == 200
+    assert client.get("/api/v1/dashboard/overview/").data["raw_feedback"] == 4
