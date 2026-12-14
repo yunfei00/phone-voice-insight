@@ -86,7 +86,7 @@ watch(
 
 onMounted(async () => {
   const [productPage, sourcePage] = await Promise.all([
-    getProducts({ page_size: 100 }),
+    getProducts({ page_size: 100, is_active: true, show_in_dashboard: true }),
     getSources({ page_size: 100 }),
   ])
   products.value = productPage.results
@@ -100,7 +100,7 @@ onMounted(async () => {
     <el-select
       v-if="showProduct"
       :model-value="modelValue.product_id"
-      placeholder="全部产品"
+      placeholder="全部关注产品"
       clearable
       @change="update({ product_id: $event || undefined })"
     >
