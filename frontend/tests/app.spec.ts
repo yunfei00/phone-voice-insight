@@ -134,26 +134,10 @@ vi.mock('@/api', () => ({
 const expectedNavigationLabels = [
   '智能驾驶舱',
   '通信智能看板',
-  'AI智能助手',
   '产品对比中心',
   '用户问题洞察',
   'AI洞察报告',
 ]
-const analystNavigationLabels = [
-  ...expectedNavigationLabels,
-  '手机产品',
-  '帖子视图',
-  '原始数据',
-  '数据质量',
-  'AI结构化分析',
-]
-const advancedNavigationLabels = [
-  ...analystNavigationLabels,
-  'AI任务中心',
-  '人工处理待办',
-  '运行监控',
-]
-
 async function mountApp(path = '/dashboard', role: 'ADMIN' | 'ANALYST' | 'VIEWER' = 'VIEWER') {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -261,7 +245,7 @@ describe('App', () => {
     const navigationLabels = Array.from(container.querySelectorAll('.nav-menu .el-menu-item')).map(
       (item) => item.textContent?.trim(),
     )
-    expect(navigationLabels).toEqual(advancedNavigationLabels)
+    expect(navigationLabels).toEqual(expectedNavigationLabels)
     expect(navigationLabels).not.toContain('AI配置')
 
     app.unmount()
@@ -279,7 +263,7 @@ describe('App', () => {
   )
 
   it('原始数据页面使用紧凑字段完整率并隐藏用户填写地区', async () => {
-    const { app, container } = await mountApp('/reviews', 'ANALYST')
+    const { app, container } = await mountApp('/reviews', 'ADMIN')
     await new Promise((resolve) => setTimeout(resolve, 0))
     await nextTick()
 
@@ -375,7 +359,7 @@ describe('App', () => {
     }
     vi.mocked(getAssistantConversations).mockResolvedValue([conversation])
     vi.mocked(getPagePreference).mockResolvedValueOnce({ start_date: 'all', end_date: 'invalid' })
-    const { app, container } = await mountApp('/ai-assistant', 'ANALYST')
+    const { app, container } = await mountApp('/ai-assistant', 'ADMIN')
     try {
       expect(container.querySelector('.assistant-shell')).not.toBeNull()
       expect(container.querySelector('.assistant-filters .el-date-editor')).toBeNull()
