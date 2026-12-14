@@ -8,6 +8,7 @@ from typing import Any
 from celery import current_app
 from django.conf import settings
 from django.db import connections
+from django.db.models import Q
 from django.db.utils import DatabaseError
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
@@ -32,6 +33,7 @@ from apps.reports.services import (
     product_summaries,
     today_token_usage,
     trends,
+    visible_products,
     watchlist,
     watchlist_diagnostics,
 )
@@ -39,7 +41,7 @@ from apps.reviews.models import GovernanceAIBatch, GovernanceAIReview, Governanc
 
 
 def _params(request: Request) -> dict[str, Any]:
-    return request.query_params.dict()
+    return {**request.query_params.dict(), "_dashboard_scope": True}
 
 
 def _safe_response(callback: Any) -> Response:
@@ -203,9 +205,17 @@ def _report_payload(report: AggregateReport, *, include_snapshot: bool) -> dict[
     return payload
 
 
+def _visible_reports():  # type: ignore[no-untyped-def]
+    ids = list(visible_products().order_by("id").values_list("id", flat=True))
+    # Old all-product snapshots and snapshots with a changed scope may leak hidden products.
+    return AggregateReport.objects.select_related("product", "source").filter(
+        Q(product_id__in=ids) | Q(product__isnull=True, snapshot__dashboard_product_ids=ids)
+    )
+
+
 class DashboardReportListView(APIView):
     def get(self, request: Request) -> Response:
-        queryset = AggregateReport.objects.select_related("product", "source")
+        queryset = _visible_reports()
         if report_type := request.query_params.get("report_type"):
             queryset = queryset.filter(report_type=report_type)
         if product_id := request.query_params.get("product_id"):
@@ -248,7 +258,7 @@ class DashboardReportGenerateView(APIView):
 
 class DashboardReportDetailView(APIView):
     def get(self, _request: Request, report_id: int) -> Response:
-        report = get_object_or_404(AggregateReport.objects.select_related("product", "source"), pk=report_id)
+        report = get_object_or_404(_visible_reports(), pk=report_id)
         return Response(_report_payload(report, include_snapshot=True))
 
 
