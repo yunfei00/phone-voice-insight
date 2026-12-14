@@ -390,7 +390,34 @@ def _topic_tags(soup: BeautifulSoup) -> list[str]:
     return tags
 
 
-def _extract_op_metadata(soup: BeautifulSoup) -> tuple[str, str, str]:
+def _device_badge(scope: Tag) -> str:
+    """Extract an explicit device marker belonging to this record, not a child reply."""
+    nested = {id(node) for node in scope.select(".comment-item, .nested-comment, [data-comment-id]")}
+
+    def owned(node: Tag) -> bool:
+        if id(node) in nested:
+            return False
+        return not any(id(parent) in nested for parent in node.parents if parent is not scope)
+
+    candidates = [scope, *scope.select("[data-device-source], .fmty, .hbt-fphone, .device-source, .newPhonetype")]
+    for node in candidates:
+        if not owned(node):
+            continue
+        # Mobile HTML also uses newPhonetype for coarse IP region in the time row.
+        # Never infer a device from that row, even if the region is not labelled.
+        if "newPhonetype" in node.get("class", []):
+            time_row = node.find_parent(class_="hbt-tmg")
+            if isinstance(time_row, Tag) and time_row.select_one(".hbt-ptime") is not None:
+                continue
+        value = str(node.get("data-device-source") or "").strip()
+        if not value and node is not scope:
+            value = _text(node)
+        if value:
+            return value
+    return ""
+
+
+def _extract_op_metadata(soup: BeautifulSoup, desktop_scope: Tag | None = None) -> tuple[str, str, str]:
     role_text = ""
     device_source = ""
     published_at_raw = ""
@@ -398,19 +425,22 @@ def _extract_op_metadata(soup: BeautifulSoup) -> tuple[str, str, str]:
     metadata_groups = soup.select(".hbt-tinf.hbfTinf .hbt-tmg, .thread-author-meta")
     if metadata_groups:
         role_text = _text(metadata_groups[0].select_one("b, .author-role"))
-        device_source = _text(metadata_groups[0].select_one(".newPhonetype, .device-source"))
+        for group in metadata_groups:
+            if group.select_one(".hbt-ptime") is None:
+                device_source = _device_badge(group)
+                if device_source:
+                    break
         for group in metadata_groups:
             if candidate := _time_from_node(group):
                 published_at_raw = candidate
                 break
 
-    desktop_meta = soup.select_one(".authi, .post-meta")
+    desktop_meta = desktop_scope.select_one(".authi, .post-meta") if desktop_scope is not None else None
     if desktop_meta is not None:
         published_at_raw = published_at_raw or _time_from_node(desktop_meta)
         role_text = role_text or str(desktop_meta.get("data-author-role", ""))
-        device_source = (
-            device_source or str(desktop_meta.get("data-device-source", "")) or _text(desktop_meta.select_one(".fmty"))
-        )
+    if desktop_scope is not None:
+        device_source = device_source or _device_badge(desktop_scope)
     if not published_at_raw:
         published_at_raw = _time_from_node(soup.select_one(".wapFirstThread, .hbtTbox, .thread-content, .post-meta"))
     return role_text, device_source, published_at_raw
@@ -485,7 +515,7 @@ def _nested_records(
                         **_region_metadata(node),
                         thread_id=thread_id,
                         comment_id=comment_id,
-                        device_source=_text(node.select_one(".hbt-fphone, .newPhonetype, .device-source")),
+                        device_source=_device_badge(node),
                         has_image=image_count > 0,
                         image_count=image_count,
                         parent_resolution="post" if parent_pid else "thread_fallback",
@@ -519,7 +549,10 @@ def parse_thread_page(
     if not content:
         content = title
 
-    role_text, device_source, published_at_raw = _extract_op_metadata(soup)
+    desktop_scope = desktop_op.find_parent(id=re.compile(r"^post_?\d+$")) if desktop_op is not None else None
+    if not isinstance(desktop_scope, Tag):
+        desktop_scope = None
+    role_text, device_source, published_at_raw = _extract_op_metadata(soup, desktop_scope)
     published_at_raw = published_at_raw or str(listing_data.get("published_at_raw") or "")
     published_at = parse_honor_datetime(published_at_raw, reference=fetched_at)
     topic_tags = _topic_tags(soup)
@@ -606,7 +639,7 @@ def parse_thread_page(
                         thread_id=thread_id,
                         post_id=pid,
                         floor=floor,
-                        device_source=_text(container.select_one(".hbt-fphone, .device-source, .authi .fmty")),
+                        device_source=_device_badge(container),
                         has_image=reply_image_count > 0,
                         image_count=reply_image_count,
                     ),
