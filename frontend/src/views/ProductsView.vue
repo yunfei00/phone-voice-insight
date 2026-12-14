@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElMessage } from 'element-plus'
-import { computed, nextTick, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import { useRouter } from 'vue-router'
 import CollectionTasksView from './CollectionTasksView.vue'
 
@@ -11,9 +11,11 @@ import {
   createSourceTarget,
   getBrands,
   getCollectionTargets,
+  getPagePreference,
   getProducts,
   getSourceTargetCleanupPreview,
   getSources,
+  savePagePreference,
   startSmartCollection,
   updateProduct,
   updateSourceTarget,
@@ -23,6 +25,7 @@ import { useAuthStore } from '@/stores/auth'
 import type {
   CollectionTargetState,
   DataSource,
+  PaginatedResponse,
   Product,
   SourceTarget,
   SourceTargetCleanupPreview,
@@ -35,6 +38,20 @@ const brands = ref<{ id: number; name: string; code: string }[]>([])
 const sources = ref<DataSource[]>([])
 const states = ref<CollectionTargetState[]>([])
 const loading = ref(false)
+const productListOpen = ref(false)
+const productPage = ref(1)
+const changingVisibility = ref<number | null>(null)
+const productFilters = reactive({
+  search: '',
+  entry: 'configured',
+  validation: 'all',
+  collection: 'all',
+  visibility: 'all',
+  active: 'all',
+  page_size: '10',
+})
+let preferenceReady = false
+let preferenceWrites = Promise.resolve()
 const saving = ref(false)
 const productDialog = ref(false)
 const brandDialog = ref(false)
@@ -100,7 +117,10 @@ let pollTimer: ReturnType<typeof setInterval> | undefined
 const honorSource = computed(() => sources.value.find((source) => source.code === 'HONOR_CLUB'))
 
 function targetFor(product: Product): SourceTarget | undefined {
-  return honorSource.value?.targets?.find((target) => target.product === product.id)
+  return (
+    honorSource.value?.targets?.find((target) => target.product === product.id) ??
+    sources.value.flatMap((source) => source.targets || []).find((target) => target.product === product.id)
+  )
 }
 
 function stateFor(product: Product): CollectionTargetState | undefined {
@@ -115,8 +135,11 @@ function collectionStatus(product: Product): {
   const target = targetFor(product)
   const state = stateFor(product)
   if (!target) return { text: '未配置', type: 'info' }
+  if (!target.is_active) return { text: '入口停用', type: 'info' }
   if (target.validation_status === 'UNVERIFIED') return { text: '待验证', type: 'warning' }
   if (target.validation_status === 'INVALID') return { text: '入口异常', type: 'danger' }
+  if (state?.active_task_status === 'PAUSED') return { text: '已暂停', type: 'warning' }
+  if (state?.active_task_status === 'STOPPING') return { text: '停止中', type: 'warning' }
   if (state?.active_task_status === 'PENDING') return { text: '排队中', type: 'warning' }
   if (state?.status === 'FULL_RUNNING') return { text: '全量采集中', type: 'warning' }
   if (state?.status === 'INCREMENTAL_RUNNING') return { text: '增量采集中', type: 'warning' }
@@ -127,19 +150,119 @@ function collectionStatus(product: Product): {
   return { text: '待采集', type: 'info' }
 }
 
+const configuredCount = computed(() => products.value.filter((product) => targetFor(product)).length)
+const dashboardCount = computed(
+  () => products.value.filter((product) => product.is_active && product.show_in_dashboard).length,
+)
+const filteredProducts = computed(() =>
+  products.value.filter((product) => {
+    const target = targetFor(product)
+    const filters = productFilters
+    if (filters.search && !product.name.toLowerCase().includes(filters.search.trim().toLowerCase()))
+      return false
+    if (filters.entry === 'configured' && !target) return false
+    if (filters.entry === 'unconfigured' && target) return false
+    if (filters.validation !== 'all' && target?.validation_status !== filters.validation)
+      return false
+    if (filters.collection !== 'all' && collectionStatus(product).text !== filters.collection)
+      return false
+    if (filters.visibility !== 'all' && Boolean(product.show_in_dashboard) !== (filters.visibility === 'shown'))
+      return false
+    return filters.active === 'all' || product.is_active === (filters.active === 'enabled')
+  }),
+)
+const productPageSize = computed(() => Number(productFilters.page_size))
+const visibleProducts = computed(() =>
+  filteredProducts.value.slice(
+    (productPage.value - 1) * productPageSize.value,
+    productPage.value * productPageSize.value,
+  ),
+)
+
+watch(
+  () => ({ ...productFilters }),
+  (value) => {
+    productPage.value = 1
+    if (!preferenceReady) return
+    preferenceWrites = preferenceWrites
+      .catch(() => undefined)
+      .then(() => savePagePreference('products', value))
+      .catch(() => {
+        ElMessage.warning('筛选偏好保存失败，请重试')
+      })
+  },
+)
+watch(
+  () => filteredProducts.value.length,
+  (count) => {
+    productPage.value = Math.min(productPage.value, Math.max(1, Math.ceil(count / productPageSize.value)))
+  },
+)
+
+async function loadPreference(): Promise<void> {
+  try {
+    const saved = await getPagePreference('products')
+    const choices = {
+      entry: ['all', 'configured', 'unconfigured'],
+      validation: ['all', 'VALID', 'INVALID', 'UNVERIFIED'],
+      collection: ['all', '未配置', '待验证', '入口异常', '排队中', '全量采集中', '增量采集中', '已暂停', '停止中', '采集失败', '需要恢复', '采集成功', '待采集', '入口停用'],
+      visibility: ['all', 'shown', 'hidden'],
+      active: ['all', 'enabled', 'disabled'],
+      page_size: ['10', '20', '50'],
+    }
+    if (typeof saved.search === 'string') productFilters.search = saved.search.slice(0, 200)
+    for (const key of Object.keys(choices) as Array<keyof typeof choices>) {
+      const value = saved[key]
+      if (typeof value === 'string' && choices[key].includes(value)) productFilters[key] = value
+    }
+  } catch {
+    /* A missing preference must not prevent product management. */
+  }
+  await nextTick()
+  preferenceReady = true
+}
+
+async function loadAllPages<T>(
+  fetchPage: (params: { page: number; page_size: number }) => Promise<PaginatedResponse<T>>,
+): Promise<T[]> {
+  const first = await fetchPage({ page: 1, page_size: 100 })
+  const results = [...first.results]
+  for (let page = 2; results.length < first.count; page += 1) {
+    const response = await fetchPage({ page, page_size: 100 })
+    if (!response.results.length) break
+    results.push(...response.results)
+  }
+  return results
+}
+
+async function setDashboardVisibility(product: Product, checked: boolean): Promise<void> {
+  if (!auth.isAdmin || changingVisibility.value !== null) return
+  changingVisibility.value = product.id
+  try {
+    await updateProduct(product.id, { show_in_dashboard: checked })
+    product.show_in_dashboard = checked
+    ElMessage.success(checked ? '已加入驾驶舱展示范围' : '已从驾驶舱隐藏')
+    await load(false)
+  } catch {
+    ElMessage.error('驾驶舱显示设置保存失败')
+  } finally {
+    changingVisibility.value = null
+  }
+}
+
 async function load(showLoading = true): Promise<void> {
   if (showLoading) loading.value = true
   try {
     const [productResult, brandResult, sourceResult, stateResult] = await Promise.all([
-      getProducts({ page_size: 100 }),
+      loadAllPages(getProducts),
       getBrands(),
       getSources({ page_size: 100 }),
-      getCollectionTargets({ page_size: 100 }),
+      loadAllPages(getCollectionTargets),
     ])
-    products.value = productResult.results
+    products.value = productResult
     brands.value = brandResult.results
     sources.value = sourceResult.results
-    states.value = stateResult.results
+    states.value = stateResult
   } finally {
     loading.value = false
   }
@@ -185,8 +308,8 @@ async function saveBrand(): Promise<void> {
 
 function openTarget(product: Product): void {
   targetValidationError.value = ''
-  const source = honorSource.value ?? sources.value[0]
-  const existing = source?.targets?.find((target) => target.product === product.id)
+  const existing = targetFor(product)
+  const source = sources.value.find((item) => item.id === existing?.source) ?? honorSource.value ?? sources.value[0]
   targetId.value = existing?.id ?? null
   Object.assign(targetForm, {
     product: product.id,
@@ -306,7 +429,7 @@ function openRawData(product: Product): void {
 }
 
 onMounted(async () => {
-  await load()
+  await Promise.all([load(), loadPreference()])
   pollTimer = setInterval(() => {
     if (states.value.some((state) => state.active_task !== null)) void load(false)
   }, 5000)
@@ -331,7 +454,48 @@ onUnmounted(() => pollTimer && clearInterval(pollTimer))
     </div>
 
     <div class="panel product-panel">
-      <el-table v-loading="loading" :data="products" empty-text="暂无手机产品">
+      <div class="product-list-heading">
+        <div>
+          <h2>手机产品列表</h2>
+          <p class="page-description">
+            共 {{ products.length }} 款 · 已配置入口 {{ configuredCount }} 款 · 驾驶舱显示 {{ dashboardCount }} 款
+          </p>
+        </div>
+        <el-button @click="productListOpen = !productListOpen">
+          {{ productListOpen ? '收起列表' : '展开列表' }}
+        </el-button>
+      </div>
+      <div v-if="productListOpen">
+        <div class="product-filter-bar">
+          <el-input v-model="productFilters.search" clearable maxlength="200" placeholder="搜索手机型号" />
+          <el-select v-model="productFilters.entry" aria-label="采集入口">
+            <el-option label="全部入口" value="all" />
+            <el-option label="已配置入口" value="configured" />
+            <el-option label="未配置入口" value="unconfigured" />
+          </el-select>
+          <el-select v-model="productFilters.validation" aria-label="入口验证">
+            <el-option label="全部验证状态" value="all" />
+            <el-option label="已验证" value="VALID" />
+            <el-option label="待验证" value="UNVERIFIED" />
+            <el-option label="验证失败" value="INVALID" />
+          </el-select>
+          <el-select v-model="productFilters.collection" aria-label="采集状态">
+            <el-option label="全部采集状态" value="all" />
+            <el-option v-for="state in ['未配置', '待验证', '入口异常', '排队中', '全量采集中', '增量采集中', '已暂停', '停止中', '采集失败', '需要恢复', '采集成功', '待采集', '入口停用']" :key="state" :label="state" :value="state" />
+          </el-select>
+          <el-select v-model="productFilters.visibility" aria-label="驾驶舱显示">
+            <el-option label="全部展示状态" value="all" />
+            <el-option label="驾驶舱显示" value="shown" />
+            <el-option label="驾驶舱隐藏" value="hidden" />
+          </el-select>
+          <el-select v-model="productFilters.active" aria-label="产品状态">
+            <el-option label="全部产品状态" value="all" />
+            <el-option label="启用" value="enabled" />
+            <el-option label="停用" value="disabled" />
+          </el-select>
+        </div>
+        <p class="page-description">勾选后对全体用户生效；仅控制展示，不停止采集或删除数据。</p>
+      <el-table v-loading="loading" :data="visibleProducts" empty-text="没有符合筛选条件的手机产品">
         <el-table-column label="手机产品" min-width="150"
           ><template #default="{ row }"
             ><div v-if="inlineEditingId === row.id" class="inline-name-editor">
@@ -404,6 +568,16 @@ onUnmounted(() => pollTimer && clearInterval(pollTimer))
             <span v-else class="muted">暂无运行记录</span>
           </template>
         </el-table-column>
+        <el-table-column label="驾驶舱显示" width="130">
+          <template #default="{ row }">
+            <el-checkbox
+              :model-value="Boolean(row.show_in_dashboard)"
+              :disabled="!auth.isAdmin || changingVisibility !== null"
+              :aria-label="`驾驶舱显示 ${row.name}`"
+              @change="setDashboardVisibility(row, Boolean($event))"
+            />
+          </template>
+        </el-table-column>
         <el-table-column label="操作" width="420" fixed="right">
           <template #default="{ row }">
             <el-button link type="primary" @click="openTarget(row)">配置入口</el-button>
@@ -428,6 +602,18 @@ onUnmounted(() => pollTimer && clearInterval(pollTimer))
           </template>
         </el-table-column>
       </el-table>
+        <div class="product-list-footer">
+          <span>筛选结果 {{ filteredProducts.length }} / {{ products.length }} 款</span>
+          <el-pagination
+            v-model:current-page="productPage"
+            :page-size="productPageSize"
+            :page-sizes="[10, 20, 50]"
+            :total="filteredProducts.length"
+            layout="sizes, prev, pager, next, total"
+            @size-change="productFilters.page_size = String($event)"
+          />
+        </div>
+      </div>
     </div>
 
     <section v-if="auth.isAdmin" class="panel" style="margin-top: 18px">
@@ -584,6 +770,26 @@ onUnmounted(() => pollTimer && clearInterval(pollTimer))
 
 .product-panel {
   overflow: hidden;
+}
+.product-list-heading,
+.product-list-footer,
+.product-filter-bar {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+.product-list-heading,
+.product-list-footer {
+  justify-content: space-between;
+}
+.product-filter-bar :deep(.el-select),
+.product-filter-bar :deep(.el-input) {
+  width: 170px;
+}
+.product-list-footer {
+  margin-top: 14px;
 }
 .muted {
   color: var(--el-text-color-regular);
