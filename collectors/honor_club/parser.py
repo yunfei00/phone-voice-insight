@@ -405,7 +405,8 @@ def _device_badge(scope: Tag) -> str:
     for node in candidates:
         if not owned(node):
             continue
-        classes = node.get("class", [])
+        raw_classes = node.get("class")
+        classes = raw_classes.split() if isinstance(raw_classes, str) else (raw_classes or [])
         if node.has_attr("data-ip-location") or node.has_attr("data-ip-region"):
             continue
         # Mobile HTML also uses newPhonetype for coarse IP region in the time row.
