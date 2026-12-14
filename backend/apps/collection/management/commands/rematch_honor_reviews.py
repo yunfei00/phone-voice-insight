@@ -53,4 +53,6 @@ class Command(BaseCommand):
             if not options["all"]:
                 break
         mode = "预览（未写入）" if options["dry_run"] else "执行"
-        self.stdout.write(f"{mode}: 处理={processed}; 匹配={matched}; 仍未匹配={processed - matched}; 下次游标={cursor}")
+        self.stdout.write(
+            f"{mode}: 处理={processed}; 匹配={matched}; 仍未匹配={processed - matched}; 下次游标={cursor}"
+        )
