@@ -28,7 +28,7 @@ class DataSourceViewSet(ReadOnlyModelViewSet):
     ordering_fields = ("name", "created_at")
 
     def get_queryset(self):  # type: ignore[no-untyped-def]
-        if get_user_role(self.request.user) == UserRole.ADMIN:
+        if get_user_role(self.request.user) == UserRole.ADMIN and self.request.query_params.get("dashboard_scope") != "true":
             return super().get_queryset()
         targets = SourceTarget.objects.filter(
             Q(product__isnull=True) | Q(product__is_active=True, product__show_in_dashboard=True),
