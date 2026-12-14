@@ -134,7 +134,7 @@ async function load(): Promise<void> {
 }
 
 onMounted(async () => {
-  products.value = (await getProducts({ page_size: 100 })).results
+  products.value = (await getProducts({ page_size: 100, is_active: true, show_in_dashboard: true })).results
   const requestedLeft = Number(route.query.left_product_id)
   const requestedRight = Number(route.query.right_product_id)
   leftId.value = products.value.some((item) => item.id === requestedLeft)
