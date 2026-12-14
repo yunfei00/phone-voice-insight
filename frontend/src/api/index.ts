@@ -40,6 +40,7 @@ import type {
   AssistantConversation,
   AssistantMessage,
   AssistantModelList,
+  AssistantModelPoolConfig,
   AssistantModelProfile,
   AssistantModelProfilePayload,
   AssistantStreamEvent,
@@ -875,8 +876,13 @@ export const getSystemResources = async (): Promise<SystemResources> =>
 export const getOperationsStatus = async (): Promise<OperationsStatus> =>
   (await apiClient.get<OperationsStatus>('/dashboard/operations/')).data
 
-export const selectAssistantModel = async (modelId: number): Promise<void> => {
-  await apiClient.post('/assistant/models/select-assistant/', { model_id: modelId })
+export const selectAssistantModel = async (
+  models: AssistantModelPoolConfig[] | number,
+): Promise<void> => {
+  await apiClient.post(
+    '/assistant/models/select-assistant/',
+    typeof models === 'number' ? { model_id: models } : { models },
+  )
 }
 
 export const selectStructuredModel = async (models: StructuredModelPoolConfig[]): Promise<void> => {
