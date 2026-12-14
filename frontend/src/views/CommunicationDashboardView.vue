@@ -222,7 +222,7 @@ onMounted(async () => {
     /* optional storage */
   }
   try {
-    const response = await getProducts({ page_size: 100 })
+    const response = await getProducts({ page_size: 100, is_active: true, show_in_dashboard: true })
     products.value = response.results.map((item) => ({ id: item.id, name: item.name }))
     if (productId.value && !products.value.some((item) => item.id === productId.value)) {
       productId.value = undefined
@@ -250,7 +250,7 @@ onMounted(async () => {
       <div class="communication-actions">
         <el-select
           :model-value="productId"
-          placeholder="全部产品"
+          placeholder="全部关注产品"
           clearable
           filterable
           style="width: 220px"
