@@ -19,7 +19,7 @@ from rest_framework.response import Response
 from rest_framework.viewsets import ReadOnlyModelViewSet, ViewSet
 
 from apps.accounts.ai_service import get_user_ai_provider
-from apps.accounts.permissions import IsAnalystOrAdministrator
+from apps.accounts.permissions import IsAdministrator
 from apps.analysis.models import (
     AnalysisBatch,
     AnalysisBatchStatus,
@@ -69,7 +69,7 @@ class StructuredRunViewSet(ReadOnlyModelViewSet):
 
 
 class StructuredBatchViewSet(ViewSet):
-    permission_classes = (IsAnalystOrAdministrator,)
+    permission_classes = (IsAdministrator,)
 
     @action(detail=False, methods=("get",), url_path="reclassification-status")
     def reclassification_status(self, _request: Request) -> Response:
