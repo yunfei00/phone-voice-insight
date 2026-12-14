@@ -554,7 +554,7 @@ def test_device_badge_priority_and_offline_batch_rematch(product: Product) -> No
         target_url="https://club.honor.com/cn/forum-5268-1.html?filter=dateline",
     )
     examples = [
-        ("thread:801", "来自：荣耀Power2", "我的荣耀 Power 无网络", False),
+        ("thread:801", "来自\uff1a荣耀Power2", "我的荣耀 Power 无网络", False),
         ("honor_post:802", "HONOR Power 2", "官方回复", True),
         ("honor_post:803", "荣耀 Magic900", "导航定位慢", False),
         ("honor_post:804", "HONOR Magic 900", "感谢反馈", False),
