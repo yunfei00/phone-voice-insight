@@ -18,7 +18,7 @@ class Command(BaseCommand):
         parser.add_argument("--limit", type=int, default=100)
         parser.add_argument("--after-id", type=int, default=0)
         parser.add_argument("--all", action="store_true", help="遍历当前全部待定记录")
-        parser.add_argument("--dry-run", action="store_true", help="预览匹配结果，不写入数据库")
+        parser.add_argument("--dry-run", action="store_true", help="预览匹配结果, 不写入数据库")
 
     def handle(self, *args: Any, **options: Any) -> None:
         del args
@@ -52,7 +52,7 @@ class Command(BaseCommand):
             self.stdout.write(f"累计处理={processed}; 匹配={matched}; 下次游标={cursor}")
             if not options["all"]:
                 break
-        mode = "预览（未写入）" if options["dry_run"] else "执行"
+        mode = "预览(未写入)" if options["dry_run"] else "执行"
         self.stdout.write(
             f"{mode}: 处理={processed}; 匹配={matched}; 仍未匹配={processed - matched}; 下次游标={cursor}"
         )
