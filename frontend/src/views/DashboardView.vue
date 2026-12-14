@@ -430,6 +430,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="hero-actions">
         <el-button
+          v-if="auth.isAdmin"
           :icon="ChatDotRound"
           @click="router.push({ path: '/ai-assistant', query: { ...filters } })"
           >向 AI 提问</el-button
@@ -528,7 +529,7 @@ onBeforeUnmount(() => {
         <div class="panel-heading">
           <div>
             <h2>机型体验对比</h2>
-            <p>动态加载当前已启用手机产品</p>
+            <p>仅展示管理员勾选的关注产品</p>
           </div>
           <el-button text @click="router.push('/comparison')">进入对比中心</el-button>
         </div>
