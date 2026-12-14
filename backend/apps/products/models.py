@@ -28,6 +28,7 @@ class Product(TimeStampedModel):
     release_date = models.DateField("发布日期", null=True, blank=True)
     description = models.TextField("描述", blank=True)
     is_active = models.BooleanField("启用", default=True)
+    show_in_dashboard = models.BooleanField("驾驶舱显示", default=False, db_index=True)
 
     class Meta:
         ordering = ("brand__name", "name")
