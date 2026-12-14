@@ -13,6 +13,7 @@ const emit = defineEmits<{
   change: [value: DashboardFilters]
 }>()
 const products = ref<Product[]>([])
+const productOptionsReady = ref(false)
 const sources = ref<DataSource[]>([])
 const dateRange = ref<[Date, Date] | null>(null)
 const preset = ref('30')
@@ -84,12 +85,22 @@ watch(
   { immediate: true },
 )
 
+watch(
+  () => [productOptionsReady.value, props.modelValue.product_id] as const,
+  ([ready, id]) => {
+    if (ready && props.showProduct && id && !products.value.some((item) => item.id === id)) {
+      update({ product_id: undefined })
+    }
+  },
+)
+
 onMounted(async () => {
   const [productPage, sourcePage] = await Promise.all([
     getProducts({ page_size: 100, is_active: true, show_in_dashboard: true }),
-    getSources({ page_size: 100 }),
+    getSources({ page_size: 100, dashboard_scope: true }),
   ])
   products.value = productPage.results
+  productOptionsReady.value = true
   sources.value = sourcePage.results
   if (!dateRange.value && preset.value !== 'all') applyPreset('30')
 })
