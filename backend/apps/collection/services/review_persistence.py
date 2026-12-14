@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import hashlib
 import re
-from dataclasses import asdict, dataclass
+import unicodedata
+from dataclasses import asdict, dataclass, replace
 
 from collectors.base import NormalizedReview
 from collectors.honor_club.product_identity import identify_product
 from django.db import IntegrityError, transaction
 from django.utils import timezone
 
-from apps.products.models import Product, ProductVariant
+from apps.products.models import Brand, Product, ProductVariant
 from apps.reviews.models import PendingHonorReview, ReviewDiscovery, ReviewRecord, ReviewStatus
 from apps.sources.models import SourceProductVariant, SourceTarget
 
@@ -65,6 +66,61 @@ def build_content_hash(source_code: str, review: NormalizedReview) -> str:
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
+def _badge_key(value: str) -> str:
+    key = "".join(unicodedata.normalize("NFKC", value).casefold().split())
+    return "荣耀" + key.removeprefix("honor") if key.startswith("honor") else key
+
+
+def _badge_matches(device_name: str, products: list[Product]) -> list[Product]:
+    key = _badge_key(device_name)
+    if not key:
+        return []
+    return [
+        product
+        for product in products
+        if any(_badge_key(name) == key for name in (product.name, *(alias.alias for alias in product.aliases.all())))
+    ]
+
+
+def _honor_model_label(device_name: str) -> str:
+    normalized = unicodedata.normalize("NFKC", device_name).strip()
+    match = re.fullmatch(r"(?:荣耀|honor)\s*([\w+ .-]{1,100})", normalized, flags=re.IGNORECASE)
+    if not match:
+        return ""
+    model = match.group(1).strip()
+    if not model or _badge_key(model) in {"手机", "设备", "客户端", "浏览器", "未知", "其他", "pc", "app", "官方"}:
+        return ""
+    return f"荣耀 {model}"
+
+
+def _resolve_badge_product(device_name: str, products: list[Product]) -> tuple[int | None, bool]:
+    # The second result distinguishes a blocked/ambiguous badge from an absent model.
+    matches = _badge_matches(device_name, products)
+    if matches:
+        return (matches[0].pk, False) if len(matches) == 1 and matches[0].is_active else (None, True)
+    label = _honor_model_label(device_name)
+    if not label:
+        return None, False
+
+    # Serialize automatic registration under the brand row. Recheck the dictionary
+    # after locking so concurrent collectors cannot register equivalent labels twice.
+    with transaction.atomic():
+        brand, _ = Brand.objects.get_or_create(code="HONOR", defaults={"name": "荣耀"})
+        brand = Brand.objects.select_for_update().get(pk=brand.pk)
+        if not brand.is_active:
+            return None, True
+        matches = _badge_matches(device_name, list(Product.objects.prefetch_related("aliases")))
+        if matches:
+            return (matches[0].pk, False) if len(matches) == 1 and matches[0].is_active else (None, True)
+        product, _ = Product.objects.get_or_create(
+            normalized_name=_badge_key(label),
+            defaults={"brand": brand, "name": label, "series": "", "is_active": True},
+        )
+        if product.brand_id != brand.pk or not product.is_active:
+            return None, True
+        return product.pk, False
+
+
 def persist_review(source_target: SourceTarget, review: NormalizedReview) -> PersistenceResult:
     content_hash = build_content_hash(source_target.source.code, review)
     product_variant = resolve_product_variant(source_target, review)
@@ -73,9 +129,11 @@ def persist_review(source_target: SourceTarget, review: NormalizedReview) -> Per
     raw_data = dict(review.raw_data)
     product_id = source_target.product_id
     if source_target.source.code == "HONOR_CLUB":
+        products = list(Product.objects.prefetch_related("aliases"))
         aliases = {
             product.pk: [product.name, *(alias.alias for alias in product.aliases.all())]
-            for product in Product.objects.filter(is_active=True).prefetch_related("aliases")
+            for product in products
+            if product.is_active
         }
         identity = identify_product(
             device=str(raw_data.get("device_source") or ""),
@@ -84,6 +142,20 @@ def persist_review(source_target: SourceTarget, review: NormalizedReview) -> Per
             official=review.is_official,
             topic_product_id=source_target.product_id,
         )
+        if product_id is None and identity.device_name:
+            badge_id, badge_blocked = _resolve_badge_product(identity.device_name, products)
+            if badge_id is not None:
+                candidates = tuple(sorted(set(identity.candidate_ids) | {badge_id}))
+                identity = replace(
+                    identity,
+                    device_product_id=badge_id,
+                    feedback_product_id=badge_id,
+                    candidate_ids=candidates,
+                    status="CONTEXT_ONLY" if review.is_official else "MATCHED",
+                    evidence="official_device" if review.is_official else "device_priority",
+                )
+            elif badge_blocked:
+                identity = replace(identity, feedback_product_id=None, status="CONFLICT", evidence="ambiguous_badge")
         raw_data["product_identity"] = asdict(identity)
         raw_data["product_identity"]["candidate_ids"] = list(identity.candidate_ids)
         if product_id is None:
