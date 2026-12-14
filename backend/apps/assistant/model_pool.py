@@ -13,9 +13,7 @@ COOLDOWN_SECONDS = 60
 
 def configured_pool() -> list[tuple[int, AssistantModelProfile]]:
     rows = list(
-        AssistantModelSelection.objects.filter(slot__startswith=PREFIX)
-        .select_related("profile")
-        .order_by("slot")
+        AssistantModelSelection.objects.filter(slot__startswith=PREFIX).select_related("profile").order_by("slot")
     )
     if rows:
         return [(int(row.slot[len(PREFIX) : len(PREFIX) + 4]), row.profile) for row in rows if row.profile]
@@ -56,7 +54,7 @@ def candidates() -> list[AssistantModelProfile]:
     active = [profile for _, profile in configured_pool() if profile.is_active]
     ready = [profile for profile in active if not cache.get(f"assistant:model:cooldown:{profile.pk}")]
     # If every model is cooling down, probe once in priority order instead of blocking recovery.
-    return ready or active
+    return ready + [profile for profile in active if profile not in ready]
 
 
 def mark_failed(profile_id: int) -> None:
