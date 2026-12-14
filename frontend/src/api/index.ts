@@ -162,7 +162,13 @@ export const createProduct = async (payload: { brand_id: number; name: string })
 
 export const updateProduct = async (
   id: number,
-  payload: Partial<{ name: string; series: string; model_code: string; is_active: boolean }>,
+  payload: Partial<{
+    name: string
+    series: string
+    model_code: string
+    is_active: boolean
+    show_in_dashboard: boolean
+  }>,
 ) => (await apiClient.patch<Product>(`/products/${id}/`, payload)).data
 
 export const createSourceTarget = async (payload: {
@@ -1075,7 +1081,7 @@ export const getManualQueue = async (
   (await apiClient.get('/structured-batches/manual-queue/', { params: status ? { status } : {} }))
     .data
 
-export type PersistedPage = 'ai-assistant' | 'issues' | 'insight-reports'
+export type PersistedPage = 'ai-assistant' | 'issues' | 'insight-reports' | 'products'
 export const getPagePreference = async (page: PersistedPage): Promise<Record<string, unknown>> =>
   (await apiClient.get<Record<string, unknown>>(`/page-preferences/${page}/`)).data
 export const savePagePreference = async (
