@@ -44,6 +44,7 @@ class RoleBasedAccessPermission(BasePermission):
             "DashboardIssueDetailView",
             "DashboardReportListView",
             "DashboardReportDetailView",
+            "DashboardOperationsView",
         }
 
 
