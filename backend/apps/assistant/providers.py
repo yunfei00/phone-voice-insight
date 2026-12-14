@@ -104,7 +104,7 @@ class AssistantProviderClient:
                             choice = chunk["choices"][0]
                             finished = finished or bool(choice.get("finish_reason"))
                             text = (choice.get("delta") or {}).get("content") or ""
-                        except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+                        except (json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError):
                             continue
                         if text:
                             yield str(text), None
@@ -159,7 +159,10 @@ class AssistantProviderClient:
             raise AIProviderError("ASSISTANT_PROVIDER_ERROR", "模型服务连接失败，请检查配置。") from exc
         self._raise_for_status(response)
         try:
-            return response.json()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid response object")
+            return payload
         except ValueError as exc:
             raise AIProviderError("ASSISTANT_RESPONSE_INVALID", "模型返回的不是合法 JSON。") from exc
 
