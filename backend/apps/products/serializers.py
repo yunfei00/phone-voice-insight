@@ -77,6 +77,7 @@ class ProductSerializer(serializers.ModelSerializer):
             "release_date",
             "description",
             "is_active",
+            "show_in_dashboard",
             "aliases",
             "variants",
             "created_at",
