@@ -379,3 +379,61 @@ def test_day_relative_time_without_clock_stays_null_with_reason() -> None:
     assert record.payload["published_at"] is None
     assert record.payload["raw_data"]["published_at_raw"] == "6 天前"
     assert record.payload["raw_data"]["published_at_parse_reason"] == ("relative_day_without_time_precision")
+
+
+def test_device_badges_are_scoped_to_their_own_floor() -> None:
+    html = """
+    <h1 id="thread_subject">测试反馈</h1>
+    <div id="post_100"><div class="authi" data-device-source="荣耀 Power2"></div>
+      <div id="postmessage_100">主帖正文</div>
+    </div>
+    <div id="post_101"><div class="post-meta" data-device-source="荣耀 Magic8"></div>
+      <div id="postmessage_101">回复正文</div>
+      <div class="comment-item" data-comment-id="501"><span class="fmty">荣耀 Power</span>
+        <div class="comment-content">楼中楼正文</div>
+      </div>
+    </div>
+    <div id="post_102"><div id="postmessage_102">无设备的回复</div>
+      <div class="comment-item" data-comment-id="502" data-device-source="荣耀 Magic7">
+        <div class="comment-content">另一条楼中楼正文</div>
+      </div>
+    </div>
+    """
+    records = parse_thread_page(
+        html, thread_id="100", thread_url="https://club.honor.com/cn/thread-100-1-1.html", listing_data={}
+    )
+    devices = {record.external_id: record.payload["raw_data"].get("device_source") for record in records}
+    assert devices == {
+        "thread:100": "荣耀 Power2",
+        "honor_post:101": "荣耀 Magic8",
+        "honor_comment:501": "荣耀 Power",
+        "honor_post:102": None,
+        "honor_comment:502": "荣耀 Magic7",
+    }
+
+
+def test_mobile_device_badge_does_not_read_ip_region_as_model() -> None:
+    html = """
+    <div class="hbtTbox"><h1>测试反馈</h1></div>
+    <div class="hbt-tinf hbfTinf">
+      <div class="hbt-tmg"><b>LV5</b></div>
+      <div class="hbt-tmg"><span class="hbt-ptime">2026-12-12 12:00</span>
+        <span class="newPhonetype">广西</span></div>
+      <div class="hbt-tmg"><span class="newPhonetype">荣耀Power2</span></div>
+    </div>
+    <div class="wapFirstThread">主帖正文</div>
+    <div id="pid101" class="hbt-pl">
+      <div class="hbt-binf"><span class="newPhonetype">荣耀Magic8</span></div>
+      <div class="viewContPl">回复正文</div>
+    </div>
+    """
+    records = parse_thread_page(
+        html, thread_id="100", thread_url="https://club.honor.com/cn/thread-100-1-1.html", listing_data={}
+    )
+    assert records[0].payload["raw_data"]["device_source"] == "荣耀Power2"
+    assert records[1].payload["raw_data"]["device_source"] == "荣耀Magic8"
+    without_badge = html.replace('<span class="newPhonetype">荣耀Power2</span>', "")
+    records = parse_thread_page(
+        without_badge, thread_id="100", thread_url="https://club.honor.com/cn/thread-100-1-1.html", listing_data={}
+    )
+    assert "device_source" not in records[0].payload["raw_data"]
