@@ -78,7 +78,9 @@ def filtered_reviews(params: Mapping[str, Any]) -> QuerySet[ReviewRecord]:
     queryset = ReviewRecord.objects.annotate(
         metric_time=Coalesce("published_at", "collected_at", output_field=DateTimeField())
     )
-    if params.get("_dashboard_scope") is True:
+    if isinstance(params.get("_dashboard_product_ids"), list):
+        queryset = queryset.filter(product_id__in=params["_dashboard_product_ids"])
+    elif params.get("_dashboard_scope") is True:
         queryset = queryset.filter(product_id__in=visible_products().values("pk"))
     if params.get("start_date") != "all":
         queryset = queryset.filter(metric_time__gte=start, metric_time__lt=end)
@@ -531,7 +533,7 @@ def generate_report(
     if product:
         params["product_id"] = product.id
     else:
-        params["_dashboard_scope"] = True
+        params["_dashboard_product_ids"] = scope_ids
     if source:
         params["source_id"] = source.id
     data = overview(params)
@@ -542,7 +544,7 @@ def generate_report(
         "top_issues": top_issues,
         "watchlist": watchlist(params),
         "coverage": {
-            "product": product.name if product else "全部产品",
+            "product": product.name if product else "全部关注产品",
             "source": source.name if source else "全部来源",
             "period_days": days,
             "analyzed_ratio": round(data["ai_analyzed"] / data["valid_feedback"], 4)
