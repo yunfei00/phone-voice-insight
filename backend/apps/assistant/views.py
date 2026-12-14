@@ -305,7 +305,7 @@ class RagIndexViewSet(viewsets.ViewSet):
 
 class AssistantConversationViewSet(viewsets.ModelViewSet):
     serializer_class = AssistantConversationSerializer
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (IsAdministrator,)
 
     def get_queryset(self):  # type: ignore[no-untyped-def]
         return (
