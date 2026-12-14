@@ -400,21 +400,42 @@ def _device_badge(scope: Tag) -> str:
         return not any(id(parent) in nested for parent in node.parents if parent is not scope)
 
     candidates = [scope, *scope.select("[data-device-source], .fmty, .hbt-fphone, .device-source, .newPhonetype")]
+    best_value = ""
+    best_rank = 0
     for node in candidates:
         if not owned(node):
             continue
+        classes = node.get("class", [])
+        if node.has_attr("data-ip-location") or node.has_attr("data-ip-region"):
+            continue
         # Mobile HTML also uses newPhonetype for coarse IP region in the time row.
-        # Never infer a device from that row, even if the region is not labelled.
-        if "newPhonetype" in node.get("class", []):
+        if "newPhonetype" in classes:
             time_row = node.find_parent(class_="hbt-tmg")
             if isinstance(time_row, Tag) and time_row.select_one(".hbt-ptime") is not None:
                 continue
-        value = str(node.get("data-device-source") or "").strip()
-        if not value and node is not scope:
-            value = _text(node)
-        if value:
-            return value
-    return ""
+        attribute = str(node.get("data-device-source") or "").strip()
+        value = attribute or (_text(node) if node is not scope else "")
+        if not value or re.match(r"^(?:IP\s*(?:归)?属地|属地)", value, re.IGNORECASE):
+            continue
+
+        # Desktop fmty is shared by the device badge and the coarse IP region.
+        # Prefer an explicitly labelled device, regardless of DOM order.
+        if re.match(r"^来自\s*[:\uff1a]?\s*\S", value):
+            rank = 4
+        elif attribute:
+            rank = 3
+        elif "hbt-fphone" in classes or "device-source" in classes:
+            rank = 2
+        elif re.match(r"^(?:荣耀|honor)\s*\S|^(?:power|magic|iphone|ipad|mate|nova|x)\s*(?:\d|$)", value, re.I):
+            rank = 1
+        elif value.casefold() in {"浏览器", "pc-voc"}:
+            rank = 1
+        else:
+            # Unlabelled shared-class text (e.g. 福建) is not device evidence.
+            continue
+        if rank > best_rank:
+            best_value, best_rank = value, rank
+    return best_value
 
 
 def _extract_op_metadata(soup: BeautifulSoup, desktop_scope: Tag | None = None) -> tuple[str, str, str]:
