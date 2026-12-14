@@ -16,14 +16,35 @@ def get_user_role(user: object) -> str:
 
 
 class RoleBasedAccessPermission(BasePermission):
-    """所有业务 API 需要登录；写操作仅管理员和分析员可用。"""
+    """所有业务 API 需要登录；非管理员只读访问授权驾驶舱。"""
 
     def has_permission(self, request: Request, view: object) -> bool:  # noqa: ARG002
         if not request.user or not request.user.is_authenticated:
             return False
-        if request.method in SAFE_METHODS:
+        if get_user_role(request.user) == UserRole.ADMIN:
             return True
-        return get_user_role(request.user) in {UserRole.ADMIN, UserRole.ANALYST}
+        if request.method not in SAFE_METHODS:
+            return False
+        # Non-admin accounts may only read the curated dashboard surface. Raw
+        # feedback, analysis and collection APIs expose the full internal corpus.
+        name = type(view).__name__
+        if name == "StructuredAnalysisViewSet":
+            return getattr(view, "action", None) == "communication"
+        return name in {
+            "ProductViewSet",
+            "DataSourceViewSet",
+            "TaxonomyViewSet",
+            "DashboardOverviewView",
+            "DashboardMetricEvidenceView",
+            "DashboardTrendsView",
+            "DashboardCategoriesView",
+            "DashboardProductsView",
+            "DashboardComparisonView",
+            "DashboardIssueListView",
+            "DashboardIssueDetailView",
+            "DashboardReportListView",
+            "DashboardReportDetailView",
+        }
 
 
 class IsAdministrator(BasePermission):
