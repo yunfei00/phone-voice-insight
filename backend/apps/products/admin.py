@@ -22,8 +22,8 @@ class BrandAdmin(admin.ModelAdmin):
 
 @admin.register(Product)
 class ProductAdmin(admin.ModelAdmin):
-    list_display = ("name", "brand", "series", "model_code", "is_active")
-    list_filter = ("brand", "series", "is_active")
+    list_display = ("name", "brand", "series", "model_code", "is_active", "show_in_dashboard")
+    list_filter = ("brand", "series", "is_active", "show_in_dashboard")
     search_fields = ("name", "normalized_name", "model_code")
     inlines = (ProductAliasInline, ProductVariantInline)
 
