@@ -554,7 +554,7 @@ def test_device_badge_priority_and_offline_batch_rematch(product: Product) -> No
         target_url="https://club.honor.com/cn/forum-5268-1.html?filter=dateline",
     )
     examples = [
-        ("thread:801", "来自：荣耀Power2", "我的荣耀 Power 无网络", False),
+        ("thread:801", "来自\uff1a荣耀Power2", "我的荣耀 Power 无网络", False),
         ("honor_post:802", "HONOR Power 2", "官方回复", True),
         ("honor_post:803", "荣耀 Magic900", "导航定位慢", False),
         ("honor_post:804", "HONOR Magic 900", "感谢反馈", False),
@@ -601,3 +601,35 @@ def test_device_badge_priority_and_offline_batch_rematch(product: Product) -> No
     }
     call_command("rematch_honor_reviews", "--all", stdout=StringIO())
     assert ReviewRecord.objects.filter(source_target=target).count() == 4
+
+
+@pytest.mark.django_db
+def test_desktop_shared_fmty_device_reaches_formal_review(product: Product) -> None:
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    target = SourceTarget.objects.create(
+        source=source,
+        name="双徽章正式入库",
+        target_type="PRODUCT_FORUM",
+        target_url="https://club.honor.com/cn/forum-5268-1.html?filter=dateline",
+    )
+    rows = parse_thread_page(
+        """
+        <h1 id="thread_subject">信号反馈</h1>
+        <div id="post_100"><div class="authi">
+          <span class="fmty">福建</span><span class="fmty">来自&#65306;Power 2</span>
+        </div><div id="postmessage_100">信号差</div></div>
+        <div id="post_101"><div class="authi"><span class="fmty">广东</span></div>
+          <div id="postmessage_101">没有机型信息</div></div>
+        """,
+        thread_id="100",
+        thread_url="https://club.honor.com/cn/thread-100-1-1.html",
+        listing_data={},
+    )
+    collector = HonorClubCollector()
+    result = persist_review(target, collector.normalize_record(rows[0]))
+    assert result.review is not None
+    assert result.review.product_id == product.pk
+    assert result.review.raw_data["product_identity"]["device_product_id"] == product.pk
+    assert result.review.raw_data["device_source"] == "来自\uff1aPower 2"
+    assert persist_review(target, collector.normalize_record(rows[1])).review is None
+    assert PendingHonorReview.objects.filter(source_target=target, external_id="honor_post:101").exists()

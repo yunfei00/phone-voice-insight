@@ -437,3 +437,42 @@ def test_mobile_device_badge_does_not_read_ip_region_as_model() -> None:
         without_badge, thread_id="100", thread_url="https://club.honor.com/cn/thread-100-1-1.html", listing_data={}
     )
     assert "device_source" not in records[0].payload["raw_data"]
+
+
+@pytest.mark.parametrize("region_first", [True, False])
+def test_shared_fmty_selects_device_badge_in_every_floor(region_first: bool) -> None:
+    def badges(device: str, region: str) -> str:
+        device_node = f'<span class="fmty">{device}</span>'
+        region_node = f'<span class="fmty">{region}</span>'
+        return region_node + device_node if region_first else device_node + region_node
+
+    html = f"""
+    <h1 id="thread_subject">设备识别</h1>
+    <div id="post_100"><div class="authi">{badges("来自&#65306;Power 2", "福建")}</div>
+      <div id="postmessage_100">主帖正文</div>
+    </div>
+    <div id="post_101"><div class="authi">{badges("来自 荣耀 Magic8", "广东")}</div>
+      <div id="postmessage_101">回复正文</div>
+      <div class="comment-item" data-comment-id="501">
+        {badges("来自:荣耀Power", "浙江")}
+        <div class="comment-content">楼中楼正文</div>
+      </div>
+    </div>
+    <div id="post_102"><div class="authi"><span class="fmty">福建</span></div>
+      <div id="postmessage_102">无设备的回复</div>
+    </div>
+    <div id="post_103"><div class="authi"><span class="fmty">IP属地&#65306;广东</span></div>
+      <div id="postmessage_103">只有属地</div>
+    </div>
+    """
+    records = parse_thread_page(
+        html, thread_id="100", thread_url="https://club.honor.com/cn/thread-100-1-1.html", listing_data={}
+    )
+    devices = {record.external_id: record.payload["raw_data"].get("device_source") for record in records}
+    assert devices == {
+        "thread:100": "来自\uff1aPower 2",
+        "honor_post:101": "来自 荣耀 Magic8",
+        "honor_comment:501": "来自:荣耀Power",
+        "honor_post:102": None,
+        "honor_post:103": None,
+    }
