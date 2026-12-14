@@ -961,8 +961,19 @@ export interface AssistantModelProfilePayload {
   is_active: boolean
 }
 
+export interface AssistantModelPoolConfig {
+  model_id: number
+  priority: number
+}
+
+export interface AssistantModelPoolStatus extends AssistantModelPoolConfig {
+  is_active: boolean
+  cooling_down: boolean
+}
+
 export interface AssistantModelList {
   assistant_model_id: number | null
+  assistant_models?: AssistantModelPoolStatus[]
   structured_model_id: number | null
   structured_models?: StructuredModelPoolStatus[]
   default_model: {
@@ -1019,7 +1030,7 @@ export interface AssistantMessage {
 }
 
 export interface AssistantStreamEvent {
-  type: 'start' | 'status' | 'tool' | 'delta' | 'done' | 'cancelled' | 'error'
+  type: 'start' | 'status' | 'tool' | 'delta' | 'reset' | 'done' | 'cancelled' | 'error'
   message_id?: string
   content?: string
   message?: string
