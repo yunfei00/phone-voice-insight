@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections import Counter
+from dataclasses import asdict
 from io import StringIO
 from types import SimpleNamespace
 
@@ -310,13 +311,9 @@ def test_mock_forum_three_pages_resume_and_rematch(product: Product, monkeypatch
     assert sum(requests.values()) == 4
     assert ReviewRecord.objects.get(external_id="thread:120").product_id == power.pk
     assert ReviewRecord.objects.get(external_id="honor_post:91").product_id == product.pk
-    assert ReviewRecord.objects.filter(source_target=target).count() == 3
-    pending = PendingHonorReview.objects.get(source_target=target)
-    assert pending.identity_status == "UNREGISTERED"
-    assert pending.external_id == "honor_post:93"
-    new_model = Product.objects.create(name="荣耀测试新型号", normalized_name="HONOR_TEST_NEW", brand=product.brand)
-    call_command("rematch_honor_reviews", stdout=StringIO())
-    assert not PendingHonorReview.objects.filter(pk=pending.pk).exists()
+    assert ReviewRecord.objects.filter(source_target=target).count() == 4
+    assert not PendingHonorReview.objects.filter(source_target=target).exists()
+    new_model = Product.objects.get(normalized_name="荣耀测试新型号")
     assert ReviewRecord.objects.get(external_id="honor_post:93").product_id == new_model.pk
 
 
@@ -541,3 +538,66 @@ def test_shared_complete_thread_with_pending_identity_reuses_saved_content(monke
     assert run_collection(repaired.pk).completion_verified
     assert requests[thread_path] == 2
     assert PendingHonorReview.objects.filter(source_target=target).count() == 2
+
+
+@pytest.mark.django_db
+def test_device_badge_priority_and_offline_batch_rematch(product: Product) -> None:
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    power, _ = Product.objects.get_or_create(
+        normalized_name="HONOR_POWER",
+        defaults={"name": "荣耀 Power", "brand": product.brand},
+    )
+    target = SourceTarget.objects.create(
+        source=source,
+        name="设备徽章批量归属",
+        target_type="PRODUCT_FORUM",
+        target_url="https://club.honor.com/cn/forum-5268-1.html?filter=dateline",
+    )
+    examples = [
+        ("thread:801", "来自：荣耀Power2", "我的荣耀 Power 无网络", False),
+        ("honor_post:802", "HONOR Power 2", "官方回复", True),
+        ("honor_post:803", "荣耀 Magic900", "导航定位慢", False),
+        ("honor_post:804", "HONOR Magic 900", "感谢反馈", False),
+        ("honor_post:805", "浏览器", "没有设备信息", False),
+        ("honor_post:806", "PC-VOC", "没有设备信息", False),
+    ]
+    for external_id, device, content, official in examples:
+        review = NormalizedReview(
+            external_id=external_id,
+            parent_external_id=None if external_id.startswith("thread:") else "thread:801",
+            record_type="THREAD" if external_id.startswith("thread:") else "OFFICIAL_REPLY" if official else "REPLY",
+            title="",
+            content=content,
+            is_official=official,
+            raw_data={"device_source": device},
+        )
+        PendingHonorReview.objects.create(
+            source=source,
+            source_target=target,
+            external_id=external_id,
+            identity_status="PENDING",
+            payload=asdict(review),
+        )
+
+    call_command("rematch_honor_reviews", "--all", "--dry-run", "--limit", "2", stdout=StringIO())
+    assert PendingHonorReview.objects.filter(source_target=target).count() == 6
+    assert not ReviewRecord.objects.filter(source_target=target).exists()
+    assert not Product.objects.filter(normalized_name="荣耀magic900").exists()
+
+    call_command("rematch_honor_reviews", "--all", "--limit", "2", stdout=StringIO())
+    assert ReviewRecord.objects.filter(source_target=target).count() == 4
+    assert PendingHonorReview.objects.filter(source_target=target).count() == 2
+    main = ReviewRecord.objects.get(source=source, external_id="thread:801")
+    assert main.product_id == product.pk
+    assert main.raw_data["product_identity"]["evidence"] == "device_priority"
+    assert power.pk in main.raw_data["product_identity"]["candidate_ids"]
+    official_reply = ReviewRecord.objects.get(source=source, external_id="honor_post:802")
+    assert official_reply.is_official and official_reply.product_id == product.pk
+    model = Product.objects.get(normalized_name="荣耀magic900")
+    assert ReviewRecord.objects.filter(source_target=target, product=model).count() == 2
+    assert set(PendingHonorReview.objects.filter(source_target=target).values_list("external_id", flat=True)) == {
+        "honor_post:805",
+        "honor_post:806",
+    }
+    call_command("rematch_honor_reviews", "--all", stdout=StringIO())
+    assert ReviewRecord.objects.filter(source_target=target).count() == 4
