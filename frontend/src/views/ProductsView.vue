@@ -309,7 +309,9 @@ async function saveBrand(): Promise<void> {
 function openTarget(product: Product): void {
   targetValidationError.value = ''
   const existing = targetFor(product)
-  const source = sources.value.find((item) => item.id === existing?.source) ?? honorSource.value ?? sources.value[0]
+  const source = sources.value.find((item) => item.targets?.some((target) => target.id === existing?.id)) ??
+    honorSource.value ??
+    sources.value[0]
   targetId.value = existing?.id ?? null
   Object.assign(targetForm, {
     product: product.id,
