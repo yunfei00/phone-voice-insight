@@ -787,6 +787,7 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
             review_required=False,
             content_id__in=final_corpus_reviews().values("pk"),
         )
+        analyses = analyses.filter(content__product__is_active=True, content__product__show_in_dashboard=True)
         if product := request.query_params.get("product"):
             try:
                 analyses = analyses.filter(content__product_id=int(product))
