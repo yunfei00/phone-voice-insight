@@ -2,6 +2,7 @@ from datetime import timedelta
 
 from django.conf import settings
 from django.db import transaction
+from django.db.models import Prefetch, Q
 from django.utils import timezone
 from rest_framework import status
 from rest_framework.decorators import action
@@ -10,7 +11,8 @@ from rest_framework.response import Response
 from rest_framework.serializers import BaseSerializer
 from rest_framework.viewsets import ModelViewSet, ReadOnlyModelViewSet
 
-from apps.accounts.permissions import IsAdministrator
+from apps.accounts.models import UserRole
+from apps.accounts.permissions import IsAdministrator, get_user_role
 from apps.collection.models import CollectionSourceLease, CollectionTargetState
 from apps.sources.models import FORUM_TARGET_TYPES, DataSource, SourceTarget
 from apps.sources.serializers import DataSourceSerializer, SourceTargetSerializer
@@ -25,10 +27,20 @@ class DataSourceViewSet(ReadOnlyModelViewSet):
     search_fields = ("name", "code")
     ordering_fields = ("name", "created_at")
 
+    def get_queryset(self):  # type: ignore[no-untyped-def]
+        if get_user_role(self.request.user) == UserRole.ADMIN:
+            return super().get_queryset()
+        targets = SourceTarget.objects.filter(
+            Q(product__isnull=True) | Q(product__is_active=True, product__show_in_dashboard=True),
+            is_active=True,
+        ).select_related("product")
+        return DataSource.objects.filter(is_active=True).prefetch_related(Prefetch("targets", queryset=targets))
+
 
 class SourceTargetViewSet(ModelViewSet):
     queryset = SourceTarget.objects.select_related("product", "source")
     serializer_class = SourceTargetSerializer
+    permission_classes = (IsAdministrator,)
     filterset_fields = ("product", "source", "is_active")
 
     @transaction.atomic
