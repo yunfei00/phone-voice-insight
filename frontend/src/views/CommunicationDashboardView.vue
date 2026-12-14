@@ -257,7 +257,7 @@ onMounted(async () => {
           aria-label="选择手机产品"
           @change="changeProduct"
         >
-          <el-option label="全部产品" :value="0" />
+          <el-option label="全部关注产品" :value="0" />
           <el-option v-for="item in products" :key="item.id" :label="item.name" :value="item.id" />
         </el-select>
         <el-select
