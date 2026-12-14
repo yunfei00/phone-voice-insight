@@ -3,7 +3,6 @@ from rest_framework.viewsets import ModelViewSet
 
 from apps.accounts.models import UserRole
 from apps.accounts.permissions import IsAdministrator, RoleBasedAccessPermission, get_user_role
-
 from apps.products.models import Brand, Product
 from apps.products.serializers import BrandSerializer, ProductSerializer
 
