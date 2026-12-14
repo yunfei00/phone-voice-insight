@@ -19,7 +19,7 @@ from rest_framework.response import Response
 from rest_framework.viewsets import ReadOnlyModelViewSet, ViewSet
 
 from apps.accounts.ai_service import get_user_ai_provider
-from apps.accounts.permissions import IsAnalystOrAdministrator
+from apps.accounts.permissions import IsAdministrator
 from apps.analysis.models import (
     AnalysisBatch,
     AnalysisBatchStatus,
@@ -69,7 +69,7 @@ class StructuredRunViewSet(ReadOnlyModelViewSet):
 
 
 class StructuredBatchViewSet(ViewSet):
-    permission_classes = (IsAnalystOrAdministrator,)
+    permission_classes = (IsAdministrator,)
 
     @action(detail=False, methods=("get",), url_path="reclassification-status")
     def reclassification_status(self, _request: Request) -> Response:
@@ -787,6 +787,7 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
             review_required=False,
             content_id__in=final_corpus_reviews().values("pk"),
         )
+        analyses = analyses.filter(content__product__is_active=True, content__product__show_in_dashboard=True)
         if product := request.query_params.get("product"):
             try:
                 analyses = analyses.filter(content__product_id=int(product))

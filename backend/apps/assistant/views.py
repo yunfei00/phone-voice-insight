@@ -15,7 +15,6 @@ from django.http import StreamingHttpResponse
 from django.utils import timezone
 from rest_framework import serializers, status, viewsets
 from rest_framework.decorators import action
-from rest_framework.permissions import IsAuthenticated
 from rest_framework.renderers import JSONRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
@@ -261,7 +260,7 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
 class RagIndexViewSet(viewsets.ViewSet):
     """Read index health; only administrators may start a historical backfill."""
 
-    permission_classes = (IsAuthenticated,)
+    permission_classes = (IsAdministrator,)
 
     def list(self, request: Request) -> Response:  # noqa: ARG002
         counts = {

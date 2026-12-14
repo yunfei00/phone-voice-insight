@@ -72,6 +72,7 @@ export interface Product {
   release_date: string | null
   description: string
   is_active: boolean
+  show_in_dashboard?: boolean
   variants: ProductVariant[]
 }
 

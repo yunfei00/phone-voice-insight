@@ -69,11 +69,19 @@ def _integer(params: Mapping[str, Any], name: str) -> int | None:
         raise ValueError(f"{name} 必须为整数") from exc
 
 
+def visible_products() -> QuerySet[Product]:
+    return Product.objects.filter(is_active=True, show_in_dashboard=True)
+
+
 def filtered_reviews(params: Mapping[str, Any]) -> QuerySet[ReviewRecord]:
     start, end, _, _ = parse_range(params)
     queryset = ReviewRecord.objects.annotate(
         metric_time=Coalesce("published_at", "collected_at", output_field=DateTimeField())
     )
+    if isinstance(params.get("_dashboard_product_ids"), list):
+        queryset = queryset.filter(product_id__in=params["_dashboard_product_ids"])
+    elif params.get("_dashboard_scope") is True:
+        queryset = queryset.filter(product_id__in=visible_products().values("pk"))
     if params.get("start_date") != "all":
         queryset = queryset.filter(metric_time__gte=start, metric_time__lt=end)
     if product_id := _integer(params, "product_id"):
@@ -355,7 +363,7 @@ def categories(params: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def product_summaries(params: Mapping[str, Any]) -> list[dict[str, Any]]:
-    products = Product.objects.filter(is_active=True).order_by("name")
+    products = (visible_products() if params.get("_dashboard_scope") is True else Product.objects.filter(is_active=True)).order_by("name")
     if product_id := _integer(params, "product_id"):
         products = products.filter(pk=product_id)
     product_rows = list(products)
@@ -412,11 +420,14 @@ def product_summaries(params: Mapping[str, Any]) -> list[dict[str, Any]]:
 def comparison(params: Mapping[str, Any]) -> dict[str, Any]:
     left_id = _integer(params, "left_product_id")
     right_id = _integer(params, "right_product_id")
-    product_ids = list(Product.objects.filter(is_active=True).order_by("id").values_list("id", flat=True))
+    products = visible_products() if params.get("_dashboard_scope") is True else Product.objects.filter(is_active=True)
+    product_ids = list(products.order_by("id").values_list("id", flat=True))
     if left_id is None and product_ids:
         left_id = product_ids[0]
     if right_id is None and len(product_ids) > 1:
         right_id = product_ids[1]
+    if left_id not in product_ids or right_id not in product_ids:
+        raise ValueError("产品不在当前展示范围")
     if left_id is None or right_id is None or left_id == right_id:
         raise ValueError("请选择两个不同的产品")
 
@@ -518,18 +529,22 @@ def generate_report(
         "start_date": timezone.localtime(start).date(),
         "end_date": timezone.localtime(end - timedelta(microseconds=1)).date(),
     }
+    scope_ids = list(visible_products().order_by("id").values_list("id", flat=True))
     if product:
         params["product_id"] = product.id
+    else:
+        params["_dashboard_product_ids"] = scope_ids
     if source:
         params["source_id"] = source.id
     data = overview(params)
     top_issues = issue_rows(params)[:3]
     snapshot = {
+        "dashboard_product_ids": scope_ids if product is None else [product.id],
         "overview": data,
         "top_issues": top_issues,
         "watchlist": watchlist(params),
         "coverage": {
-            "product": product.name if product else "全部产品",
+            "product": product.name if product else "全部关注产品",
             "source": source.name if source else "全部来源",
             "period_days": days,
             "analyzed_ratio": round(data["ai_analyzed"] / data["valid_feedback"], 4)

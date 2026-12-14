@@ -136,7 +136,7 @@ onMounted(async () => {
   }
   domains.value = (await getTaxonomy()).domains
   try {
-    entries.value = (await getSources({ page_size: 100 })).results.flatMap(
+    entries.value = (await getSources({ page_size: 100, dashboard_scope: true })).results.flatMap(
       (source) => source.targets,
     )
   } catch {

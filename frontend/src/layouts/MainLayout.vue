@@ -65,14 +65,12 @@ const baseNavigationItems = [
   { path: '/system', label: '运行监控', icon: Cpu, advanced: true },
 ]
 const navigationItems = computed(() => [
-  ...baseNavigationItems.filter((item) =>
-    item.path === '/ai-settings'
-      ? auth.isAdmin
-      : auth.canWrite ||
-        (!item.advanced &&
-          !['/products', '/threads', '/reviews', '/data-quality', '/structured-analysis'].includes(
-            item.path,
-          )),
+  ...baseNavigationItems.filter(
+    (item) =>
+      auth.isAdmin ||
+      ['/dashboard', '/communication-dashboard', '/comparison', '/issues', '/insight-reports'].includes(
+        item.path,
+      ),
   ),
   ...(auth.isAdmin ? [{ path: '/users', label: '用户管理', icon: UserFilled }] : []),
 ])

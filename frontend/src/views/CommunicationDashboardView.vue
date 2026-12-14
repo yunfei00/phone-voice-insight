@@ -222,7 +222,7 @@ onMounted(async () => {
     /* optional storage */
   }
   try {
-    const response = await getProducts({ page_size: 100 })
+    const response = await getProducts({ page_size: 100, is_active: true, show_in_dashboard: true })
     products.value = response.results.map((item) => ({ id: item.id, name: item.name }))
     if (productId.value && !products.value.some((item) => item.id === productId.value)) {
       productId.value = undefined
@@ -250,14 +250,14 @@ onMounted(async () => {
       <div class="communication-actions">
         <el-select
           :model-value="productId"
-          placeholder="全部产品"
+          placeholder="全部关注产品"
           clearable
           filterable
           style="width: 220px"
           aria-label="选择手机产品"
           @change="changeProduct"
         >
-          <el-option label="全部产品" :value="0" />
+          <el-option label="全部关注产品" :value="0" />
           <el-option v-for="item in products" :key="item.id" :label="item.name" :value="item.id" />
         </el-select>
         <el-select

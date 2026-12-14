@@ -89,7 +89,7 @@ function format(value: string | null): string {
   return value ? new Date(value).toLocaleString('zh-CN') : '暂无'
 }
 onMounted(async () => {
-  products.value = (await getProducts({ page_size: 100 })).results
+  products.value = (await getProducts({ page_size: 100, is_active: true, show_in_dashboard: true })).results
   try {
     const saved = await getPagePreference('insight-reports')
     if (
@@ -125,7 +125,7 @@ onMounted(async () => {
       <el-radio-group v-model="reportType" @change="load"
         ><el-radio-button value="DAILY">每日摘要</el-radio-button
         ><el-radio-button value="WEEKLY">最近 7 日</el-radio-button></el-radio-group
-      ><el-select v-model="productId" clearable placeholder="全部产品" @change="load"
+      ><el-select v-model="productId" clearable placeholder="全部关注产品" @change="load"
         ><el-option v-for="item in products" :key="item.id" :label="item.name" :value="item.id"
       /></el-select>
     </section>

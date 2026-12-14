@@ -262,7 +262,7 @@ class DashboardPreferenceView(APIView):
         from apps.products.models import Product
         from apps.sources.models import DataSource
 
-        if data.get("product_id") and not Product.objects.filter(pk=data["product_id"], is_active=True).exists():
+        if data.get("product_id") and not Product.objects.filter(pk=data["product_id"], is_active=True, show_in_dashboard=True).exists():
             return Response({"product_id": ["产品不存在或已停用"]}, status=400)
         if data.get("source_id") and not DataSource.objects.filter(pk=data["source_id"], is_active=True).exists():
             return Response({"source_id": ["来源不存在或已停用"]}, status=400)
@@ -280,9 +280,12 @@ class PagePreferenceView(APIView):
         "ai-assistant": {"product_id", "source_id", "start_date", "end_date"},
         "issues": {"product_id", "source_id", "start_date", "end_date", "search", "category", "severity", "ordering"},
         "insight-reports": {"product_id", "report_type"},
+        "products": {"search", "entry", "validation", "collection", "visibility", "active", "page_size"},
     }
 
     def get(self, request: Request, page_key: str) -> Response:
+        if page_key == "products" and get_user_role(request.user) != UserRole.ADMIN:
+            return Response({"detail": "Forbidden"}, status=403)
         if page_key not in self.allowed:
             return Response({"detail": "Unknown page"}, status=404)
         row = UserPagePreference.objects.filter(user=cast(DjangoUser, request.user), page_key=page_key).first()
@@ -292,6 +295,8 @@ class PagePreferenceView(APIView):
         return Response(row.settings if row else {})
 
     def put(self, request: Request, page_key: str) -> Response:
+        if page_key == "products" and get_user_role(request.user) != UserRole.ADMIN:
+            return Response({"detail": "Forbidden"}, status=403)
         if page_key not in self.allowed:
             return Response({"detail": "Unknown page"}, status=404)
         if not isinstance(request.data, dict) or set(request.data) - self.allowed[page_key]:
