@@ -41,7 +41,9 @@ function assistantModelName(id: number): string {
   return assistantModels.value?.results.find((item) => item.id === id)?.name || String(id)
 }
 function assistantCoolingDown(id: number): boolean {
-  return Boolean(assistantModels.value?.assistant_models?.find((item) => item.model_id === id)?.cooling_down)
+  return Boolean(
+    assistantModels.value?.assistant_models?.find((item) => item.model_id === id)?.cooling_down,
+  )
 }
 const structuredSelection = ref<number[]>([])
 const structuredOptions = reactive<Record<number, StructuredModelPoolConfig>>({})
@@ -200,8 +202,14 @@ async function assignAssistantModel(): Promise<void> {
     return
   }
   syncAssistantOptions(assistantSelection.value)
-  if (assistantSelection.value.some((id) => !Number.isInteger(assistantOptions[id].priority) ||
-    assistantOptions[id].priority < 1 || assistantOptions[id].priority > 1000)) {
+  if (
+    assistantSelection.value.some(
+      (id) =>
+        !Number.isInteger(assistantOptions[id].priority) ||
+        assistantOptions[id].priority < 1 ||
+        assistantOptions[id].priority > 1000,
+    )
+  ) {
     ElMessage.warning('优先级必须为 1 至 1000 的整数')
     return
   }
@@ -492,7 +500,9 @@ onMounted(() => {
             >保存助手模型池</el-button
           >
         </div>
-        <p>优先级数字越小越优先；相同优先级按选择顺序。失败模型暂时冷却 60 秒，后续自动恢复尝试。</p>
+        <p>
+          优先级数字越小越优先；相同优先级按选择顺序。失败模型暂时冷却 60 秒，后续自动恢复尝试。
+        </p>
         <div v-for="id in assistantSelection" :key="id" class="pool-member-config">
           <template v-if="assistantOptions[id]">
             <strong>{{ assistantModelName(id) }}</strong>
