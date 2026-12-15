@@ -22,7 +22,9 @@ import {
   testSharedSourceTarget,
   updateSourceTarget,
 } from '@/api'
+import CollectionVerificationError from '@/components/CollectionVerificationError.vue'
 import { useAuthStore } from '@/stores/auth'
+import { failedThreads } from '@/utils/collectionErrors'
 import type {
   CollectionStatus,
   CollectionTargetState,
@@ -247,6 +249,11 @@ const historyCount = ref(0)
 const historyPage = ref(1)
 const historyLoading = ref(false)
 const selectedTask = ref<CollectionTask | null>(null)
+const selectedFailedThreads = computed(() =>
+  selectedTask.value
+    ? failedThreads(selectedTask.value.error_message, selectedTask.value.verification_report)
+    : [],
+)
 const backfill = ref(false)
 const backfillScope = ref<'failed' | 'discrepancy' | 'selected'>('failed')
 const backfillIds = ref('')
@@ -863,7 +870,9 @@ onUnmounted(stopPolling)
           >
             安全恢复
           </el-button>
-          <p v-if="state.last_error">{{ state.last_error }}</p>
+          <el-alert v-if="state.last_error" type="error" :closable="false" class="target-error">
+            <CollectionVerificationError :message="state.last_error" />
+          </el-alert>
           <p v-if="activeTask(state)?.waiting_reason">{{ activeTask(state)?.waiting_reason }}</p>
         </template>
         <p v-if="state?.active_task" class="shared-note">当前入口有任务，请在任务结束后测试。</p>
@@ -1170,13 +1179,9 @@ onUnmounted(stopPolling)
             </div>
           </div>
 
-          <el-alert
-            v-if="target.last_error"
-            :title="target.last_error"
-            type="error"
-            :closable="false"
-            class="target-error"
-          />
+          <el-alert v-if="target.last_error" type="error" :closable="false" class="target-error">
+            <CollectionVerificationError :message="target.last_error" />
+          </el-alert>
 
           <div class="card-actions">
             <el-radio-group
@@ -1387,26 +1392,15 @@ onUnmounted(stopPolling)
           {{ selectedTask.failure_count }}
         </el-descriptions-item>
         <el-descriptions-item label="失败帖子及原因">
-          <template
-            v-if="
-              Array.isArray(selectedTask.verification_report?.unresolved_thread_details) &&
-              selectedTask.verification_report.unresolved_thread_details.length
-            "
-          >
-            <div
-              v-for="thread in selectedTask.verification_report.unresolved_thread_details"
-              :key="String(thread.thread_id)"
-              class="thread-detail"
-            >
-              <a
-                v-if="thread.thread_url"
-                :href="String(thread.thread_url)"
-                target="_blank"
-                rel="noopener noreferrer"
-                >帖子 {{ thread.thread_id }}</a
-              >
-              <span v-else>帖子 {{ thread.thread_id }}</span>
-              · 已尝试 {{ thread.attempts }} 次 · {{ thread.last_error || '原因未记录' }}
+          <template v-if="selectedFailedThreads.length">
+            <div v-for="thread in selectedFailedThreads" :key="thread.id" class="thread-detail">
+              <a :href="thread.url" target="_blank" rel="noopener noreferrer">
+                {{ thread.title || `帖子 ${thread.id}` }}
+              </a>
+              <span v-if="thread.title">（{{ thread.id }}）</span>
+              <span v-if="thread.attempts != null"> · 已尝试 {{ thread.attempts }} 次</span>
+              <span v-if="thread.nextReplyPage != null"> · 待采回复页 {{ thread.nextReplyPage }}</span>
+              <div>{{ thread.reason || '原因未记录' }}</div>
             </div>
           </template>
           <span v-else>无未解决的帖子级失败；请查看下方任务错误及完整性报告。</span>
@@ -1442,9 +1436,12 @@ onUnmounted(stopPolling)
         <el-descriptions-item label="采集断点">
           <pre>{{ formatReport(selectedTask.last_checkpoint) }}</pre>
         </el-descriptions-item>
-        <el-descriptions-item label="错误">{{
-          selectedTask.error_message || '—'
-        }}</el-descriptions-item>
+        <el-descriptions-item label="错误">
+          <CollectionVerificationError
+            :message="selectedTask.error_message"
+            :report="selectedTask.verification_report"
+          />
+        </el-descriptions-item>
       </el-descriptions>
     </el-dialog>
   </div>
