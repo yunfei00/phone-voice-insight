@@ -83,7 +83,13 @@ async function flush(delay = 0): Promise<void> {
 function mountView(): {
   app: ReturnType<typeof createApp>
   container: HTMLDivElement
-  vm: { selectedProduct?: number; selectedBrand: number; changeProduct: () => Promise<void>; changeBrand: () => Promise<void>; startAnalysis: () => Promise<void> }
+  vm: {
+    selectedProduct?: number
+    selectedBrand: number
+    changeProduct: () => Promise<void>
+    changeBrand: () => Promise<void>
+    startAnalysis: () => Promise<void>
+  }
 } {
   const container = document.createElement('div')
   document.body.appendChild(container)
