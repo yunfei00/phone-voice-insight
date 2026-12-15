@@ -119,7 +119,9 @@ const honorSource = computed(() => sources.value.find((source) => source.code ==
 function targetFor(product: Product): SourceTarget | undefined {
   return (
     honorSource.value?.targets?.find((target) => target.product === product.id) ??
-    sources.value.flatMap((source) => source.targets || []).find((target) => target.product === product.id)
+    sources.value
+      .flatMap((source) => source.targets || [])
+      .find((target) => target.product === product.id)
   )
 }
 
@@ -150,7 +152,9 @@ function collectionStatus(product: Product): {
   return { text: '待采集', type: 'info' }
 }
 
-const configuredCount = computed(() => products.value.filter((product) => targetFor(product)).length)
+const configuredCount = computed(
+  () => products.value.filter((product) => targetFor(product)).length,
+)
 const dashboardCount = computed(
   () => products.value.filter((product) => product.is_active && product.show_in_dashboard).length,
 )
@@ -166,7 +170,10 @@ const filteredProducts = computed(() =>
       return false
     if (filters.collection !== 'all' && collectionStatus(product).text !== filters.collection)
       return false
-    if (filters.visibility !== 'all' && Boolean(product.show_in_dashboard) !== (filters.visibility === 'shown'))
+    if (
+      filters.visibility !== 'all' &&
+      Boolean(product.show_in_dashboard) !== (filters.visibility === 'shown')
+    )
       return false
     return filters.active === 'all' || product.is_active === (filters.active === 'enabled')
   }),
@@ -195,7 +202,10 @@ watch(
 watch(
   () => filteredProducts.value.length,
   (count) => {
-    productPage.value = Math.min(productPage.value, Math.max(1, Math.ceil(count / productPageSize.value)))
+    productPage.value = Math.min(
+      productPage.value,
+      Math.max(1, Math.ceil(count / productPageSize.value)),
+    )
   },
 )
 
@@ -205,7 +215,22 @@ async function loadPreference(): Promise<void> {
     const choices = {
       entry: ['all', 'configured', 'unconfigured'],
       validation: ['all', 'VALID', 'INVALID', 'UNVERIFIED'],
-      collection: ['all', '未配置', '待验证', '入口异常', '排队中', '全量采集中', '增量采集中', '已暂停', '停止中', '采集失败', '需要恢复', '采集成功', '待采集', '入口停用'],
+      collection: [
+        'all',
+        '未配置',
+        '待验证',
+        '入口异常',
+        '排队中',
+        '全量采集中',
+        '增量采集中',
+        '已暂停',
+        '停止中',
+        '采集失败',
+        '需要恢复',
+        '采集成功',
+        '待采集',
+        '入口停用',
+      ],
       visibility: ['all', 'shown', 'hidden'],
       active: ['all', 'enabled', 'disabled'],
       page_size: ['10', '20', '50'],
@@ -309,7 +334,8 @@ async function saveBrand(): Promise<void> {
 function openTarget(product: Product): void {
   targetValidationError.value = ''
   const existing = targetFor(product)
-  const source = sources.value.find((item) => item.targets?.some((target) => target.id === existing?.id)) ??
+  const source =
+    sources.value.find((item) => item.targets?.some((target) => target.id === existing?.id)) ??
     honorSource.value ??
     sources.value[0]
   targetId.value = existing?.id ?? null
@@ -460,7 +486,8 @@ onUnmounted(() => pollTimer && clearInterval(pollTimer))
         <div>
           <h2>手机产品列表</h2>
           <p class="page-description">
-            共 {{ products.length }} 款 · 已配置入口 {{ configuredCount }} 款 · 驾驶舱显示 {{ dashboardCount }} 款
+            共 {{ products.length }} 款 · 已配置入口 {{ configuredCount }} 款 · 驾驶舱显示
+            {{ dashboardCount }} 款
           </p>
         </div>
         <el-button @click="productListOpen = !productListOpen">
@@ -469,7 +496,12 @@ onUnmounted(() => pollTimer && clearInterval(pollTimer))
       </div>
       <div v-if="productListOpen">
         <div class="product-filter-bar">
-          <el-input v-model="productFilters.search" clearable maxlength="200" placeholder="搜索手机型号" />
+          <el-input
+            v-model="productFilters.search"
+            clearable
+            maxlength="200"
+            placeholder="搜索手机型号"
+          />
           <el-select v-model="productFilters.entry" aria-label="采集入口">
             <el-option label="全部入口" value="all" />
             <el-option label="已配置入口" value="configured" />
@@ -483,7 +515,26 @@ onUnmounted(() => pollTimer && clearInterval(pollTimer))
           </el-select>
           <el-select v-model="productFilters.collection" aria-label="采集状态">
             <el-option label="全部采集状态" value="all" />
-            <el-option v-for="state in ['未配置', '待验证', '入口异常', '排队中', '全量采集中', '增量采集中', '已暂停', '停止中', '采集失败', '需要恢复', '采集成功', '待采集', '入口停用']" :key="state" :label="state" :value="state" />
+            <el-option
+              v-for="state in [
+                '未配置',
+                '待验证',
+                '入口异常',
+                '排队中',
+                '全量采集中',
+                '增量采集中',
+                '已暂停',
+                '停止中',
+                '采集失败',
+                '需要恢复',
+                '采集成功',
+                '待采集',
+                '入口停用',
+              ]"
+              :key="state"
+              :label="state"
+              :value="state"
+            />
           </el-select>
           <el-select v-model="productFilters.visibility" aria-label="驾驶舱显示">
             <el-option label="全部展示状态" value="all" />
@@ -497,113 +548,118 @@ onUnmounted(() => pollTimer && clearInterval(pollTimer))
           </el-select>
         </div>
         <p class="page-description">勾选后对全体用户生效；仅控制展示，不停止采集或删除数据。</p>
-      <el-table v-loading="loading" :data="visibleProducts" empty-text="没有符合筛选条件的手机产品">
-        <el-table-column label="手机产品" min-width="150"
-          ><template #default="{ row }"
-            ><div v-if="inlineEditingId === row.id" class="inline-name-editor">
-              <el-input
-                ref="inlineInput"
-                v-model="inlineName"
-                size="small"
-                maxlength="100"
-                :disabled="inlineSaving"
-                aria-label="修改手机名称"
-                @keyup.enter="($event.target as HTMLInputElement).blur()"
-                @keyup.esc.stop.prevent="cancelInlineEdit"
-                @blur="saveInlineName(row)"
-              />
-            </div>
-            <strong
-              v-else-if="auth.canWrite"
-              class="editable-product-name"
-              role="button"
-              tabindex="0"
-              @click="beginInlineEdit(row)"
-              @keydown.enter.prevent="beginInlineEdit(row)"
-              @keydown.space.prevent="beginInlineEdit(row)"
-              >{{ row.name }}</strong
-            >
-            <strong v-else>{{ row.name }}</strong>
-          </template></el-table-column
+        <el-table
+          v-loading="loading"
+          :data="visibleProducts"
+          empty-text="没有符合筛选条件的手机产品"
         >
-        <el-table-column label="采集入口" min-width="210">
-          <template #default="{ row }">
-            <template v-if="targetFor(row)">
-              <el-link
-                v-if="targetFor(row)?.target_url"
-                :href="targetFor(row)?.target_url"
-                target="_blank"
-                type="primary"
-                :underline="false"
-                :title="`打开采集入口：${targetFor(row)?.name}`"
-                >{{ targetFor(row)?.name }}</el-link
+          <el-table-column label="手机产品" min-width="150"
+            ><template #default="{ row }"
+              ><div v-if="inlineEditingId === row.id" class="inline-name-editor">
+                <el-input
+                  ref="inlineInput"
+                  v-model="inlineName"
+                  size="small"
+                  maxlength="100"
+                  :disabled="inlineSaving"
+                  aria-label="修改手机名称"
+                  @keyup.enter="($event.target as HTMLInputElement).blur()"
+                  @keyup.esc.stop.prevent="cancelInlineEdit"
+                  @blur="saveInlineName(row)"
+                />
+              </div>
+              <strong
+                v-else-if="auth.canWrite"
+                class="editable-product-name"
+                role="button"
+                tabindex="0"
+                @click="beginInlineEdit(row)"
+                @keydown.enter.prevent="beginInlineEdit(row)"
+                @keydown.space.prevent="beginInlineEdit(row)"
+                >{{ row.name }}</strong
               >
-              <span v-else>{{ targetFor(row)?.name }}</span>
-            </template>
-            <span v-else class="muted">未配置</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="入口验证" width="120">
-          <template #default="{ row }">
-            <el-tag v-if="targetFor(row)?.validation_status === 'VALID'" type="success"
-              >已验证</el-tag
-            >
-            <el-tag v-else-if="targetFor(row)?.validation_status === 'INVALID'" type="danger"
-              >验证失败</el-tag
-            >
-            <el-tag v-else type="warning">待验证</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="采集状态" width="130">
-          <template #default="{ row }"
-            ><el-tag :type="collectionStatus(row).type">{{
-              collectionStatus(row).text
-            }}</el-tag></template
+              <strong v-else>{{ row.name }}</strong>
+            </template></el-table-column
           >
-        </el-table-column>
-        <el-table-column label="最近结果" min-width="190">
-          <template #default="{ row }">
-            <template v-if="stateFor(row)?.last_task_type">
-              {{ stateFor(row)?.last_task_type }} · 新帖 {{ stateFor(row)?.last_new_threads }} ·
-              新回复 {{ stateFor(row)?.last_new_replies }}
+          <el-table-column label="采集入口" min-width="210">
+            <template #default="{ row }">
+              <template v-if="targetFor(row)">
+                <el-link
+                  v-if="targetFor(row)?.target_url"
+                  :href="targetFor(row)?.target_url"
+                  target="_blank"
+                  type="primary"
+                  :underline="false"
+                  :title="`打开采集入口：${targetFor(row)?.name}`"
+                  >{{ targetFor(row)?.name }}</el-link
+                >
+                <span v-else>{{ targetFor(row)?.name }}</span>
+              </template>
+              <span v-else class="muted">未配置</span>
             </template>
-            <span v-else class="muted">暂无运行记录</span>
-          </template>
-        </el-table-column>
-        <el-table-column label="驾驶舱显示" width="130">
-          <template #default="{ row }">
-            <el-checkbox
-              :model-value="Boolean(row.show_in_dashboard)"
-              :disabled="!auth.isAdmin || changingVisibility !== null"
-              :aria-label="`驾驶舱显示 ${row.name}`"
-              @change="setDashboardVisibility(row, Boolean($event))"
-            />
-          </template>
-        </el-table-column>
-        <el-table-column label="操作" width="420" fixed="right">
-          <template #default="{ row }">
-            <el-button link type="primary" @click="openTarget(row)">配置入口</el-button>
-            <el-button
-              link
-              type="success"
-              :disabled="
-                targetFor(row)?.validation_status !== 'VALID' || Boolean(stateFor(row)?.active_task)
-              "
-              :loading="operatingTargetId === targetFor(row)?.id"
-              @click="smartStart(row)"
-              >智能采集</el-button
+          </el-table-column>
+          <el-table-column label="入口验证" width="120">
+            <template #default="{ row }">
+              <el-tag v-if="targetFor(row)?.validation_status === 'VALID'" type="success"
+                >已验证</el-tag
+              >
+              <el-tag v-else-if="targetFor(row)?.validation_status === 'INVALID'" type="danger"
+                >验证失败</el-tag
+              >
+              <el-tag v-else type="warning">待验证</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="采集状态" width="130">
+            <template #default="{ row }"
+              ><el-tag :type="collectionStatus(row).type">{{
+                collectionStatus(row).text
+              }}</el-tag></template
             >
-            <el-button link @click="openRawData(row)">查看原始数据</el-button>
-            <el-button
-              v-if="auth.isAdmin && targetFor(row)"
-              link
-              type="danger"
-              @click="showCleanup(row)"
-              >清理该入口数据</el-button
-            >
-          </template>
-        </el-table-column>
-      </el-table>
+          </el-table-column>
+          <el-table-column label="最近结果" min-width="190">
+            <template #default="{ row }">
+              <template v-if="stateFor(row)?.last_task_type">
+                {{ stateFor(row)?.last_task_type }} · 新帖 {{ stateFor(row)?.last_new_threads }} ·
+                新回复 {{ stateFor(row)?.last_new_replies }}
+              </template>
+              <span v-else class="muted">暂无运行记录</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="驾驶舱显示" width="130">
+            <template #default="{ row }">
+              <el-checkbox
+                :model-value="Boolean(row.show_in_dashboard)"
+                :disabled="!auth.isAdmin || changingVisibility !== null"
+                :aria-label="`驾驶舱显示 ${row.name}`"
+                @change="setDashboardVisibility(row, Boolean($event))"
+              />
+            </template>
+          </el-table-column>
+          <el-table-column label="操作" width="420" fixed="right">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="openTarget(row)">配置入口</el-button>
+              <el-button
+                link
+                type="success"
+                :disabled="
+                  targetFor(row)?.validation_status !== 'VALID' ||
+                  Boolean(stateFor(row)?.active_task)
+                "
+                :loading="operatingTargetId === targetFor(row)?.id"
+                @click="smartStart(row)"
+                >智能采集</el-button
+              >
+              <el-button link @click="openRawData(row)">查看原始数据</el-button>
+              <el-button
+                v-if="auth.isAdmin && targetFor(row)"
+                link
+                type="danger"
+                @click="showCleanup(row)"
+                >清理该入口数据</el-button
+              >
+            </template>
+          </el-table-column>
+        </el-table>
         <div class="product-list-footer">
           <span>筛选结果 {{ filteredProducts.length }} / {{ products.length }} 款</span>
           <el-pagination
