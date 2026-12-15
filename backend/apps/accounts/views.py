@@ -283,6 +283,7 @@ class PagePreferenceView(APIView):
         "ai-assistant": {"product_id", "source_id", "start_date", "end_date"},
         "issues": {"product_id", "source_id", "start_date", "end_date", "search", "category", "severity", "ordering"},
         "insight-reports": {"product_id", "report_type"},
+        "structured-analysis": {"brand_id", "product_id"},
         "products": {"search", "entry", "validation", "collection", "visibility", "active", "page_size"},
     }
 
@@ -308,11 +309,11 @@ class PagePreferenceView(APIView):
         if page_key == "ai-assistant":
             # Older clients may still send date preferences; never persist them.
             data = {}
-        for key in ("product_id", "source_id"):
+        for key in ("product_id", "source_id", "brand_id"):
             if key in data and data[key] is not None and (type(data[key]) is not int or data[key] <= 0):
                 return Response({key: ["Invalid identifier"]}, status=400)
         for key, value in data.items():
-            if key not in ("product_id", "source_id") and (not isinstance(value, str) or len(value) > 200):
+            if key not in ("product_id", "source_id", "brand_id") and (not isinstance(value, str) or len(value) > 200):
                 return Response({key: ["Invalid value"]}, status=400)
         row, _ = UserPagePreference.objects.update_or_create(
             user=request.user, page_key=page_key, defaults={"settings": data}
