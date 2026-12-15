@@ -66,7 +66,7 @@ async function startReclassification() {
   try {
     const result = await startHistoricalReclassification(reclassChunkSize.value)
     ElMessage.success(
-      result.complete ? '历史有效语料均已尝试重新分类' : '历史重新分类已提交后台执行',
+      result.complete ? '历史原始数据均已尝试重新分类' : '历史重新分类已提交后台执行',
     )
     await refreshReclassification()
   } catch {
@@ -416,7 +416,7 @@ async function startAll() {
     ElMessage.success(
       result.queued
         ? `已提交 ${result.queued} 条剩余语料（包含历史失败项）`
-        : '没有待分析的有效评论',
+        : '没有待分析的原始记录',
     )
     await load()
   } catch (reason: unknown) {
@@ -455,7 +455,7 @@ async function startSample() {
     const code = detail.response?.data?.error_code
     ElMessage.error(
       code === 'NO_CONTENT_MATCHED'
-        ? '没有可分析的最终有效语料，请先在数据质量页面完成 AI 治理'
+        ? '没有待分析的原始记录'
         : detail.response?.data?.detail || '任务创建失败，请检查 AI 配置和后台任务服务',
     )
   } finally {
@@ -518,7 +518,7 @@ onUnmounted(() => {
     <header class="page-header">
       <div>
         <h1>AI 结构化分析</h1>
-        <p>自动治理后的有效反馈将无人值守进入结构化分析；证据不足和技术错误不会混入问题统计。</p>
+        <p>正式入库的原始记录直接进入多模型 AI 分析，不再使用关键词预筛选；模型语义判断决定是否纳入反馈统计。</p>
       </div>
     </header>
     <StructuredModelPoolStatus />
@@ -552,14 +552,13 @@ onUnmounted(() => {
         <el-button @click="load">刷新结果与任务进度</el-button>
       </div>
       <p>
-        已完成的评论自动跳过；全量任务按每批 100 条持续执行。系统每 30
-        分钟检查新增有效评论并自动分析，失败记录不会无限重试。
+        已成功分析的记录自动跳过；开启自动处理后，每 30 秒检查历史及新增原始记录，按每批最多 100 条处理。失败保留待重试。
       </p>
     </el-card>
     <el-card shadow="never">
       <template #header><strong>历史数据重新分类（全部产品）</strong></template>
       <p>
-        按最新结构化标签重新分析历史有效语料。每批完成后自动进入下一批，已尝试的记录不会重复提交。
+        按最新结构化标签重新分析历史原始数据。每批完成后自动进入下一批，已尝试的记录不会重复提交。
       </p>
       <div class="filters">
         <span>每批处理数量</span>
@@ -589,7 +588,7 @@ onUnmounted(() => {
           "
         />
         <p>
-          有效语料 {{ reclassStatus.total }} · 已尝试 {{ reclassStatus.attempted }} · 剩余
+          原始数据 {{ reclassStatus.total }} · 已尝试 {{ reclassStatus.attempted }} · 剩余
           {{ reclassStatus.remaining }}
         </p>
         <p>
@@ -618,18 +617,22 @@ onUnmounted(() => {
       <el-progress
         :percentage="
           corpusProgress.total
-            ? Math.round((corpusProgress.completed / corpusProgress.total) * 100)
+            ? Math.round((corpusProgress.ai_completed / corpusProgress.total) * 100)
             : 100
         "
       />
       <p>
-        有效语料 {{ corpusProgress.total }} · 已完成 {{ corpusProgress.completed }} · 剩余
+        原始数据 {{ corpusProgress.total }} · AI 已完成 {{ corpusProgress.ai_completed }} · 剩余
         {{ corpusProgress.remaining }}
       </p>
       <p>
         AI 完成 {{ corpusProgress.ai_completed }} · 人工已处置
         {{ corpusProgress.manual_handled }}（排除 {{ corpusProgress.manual_excluded }}） ·
-        人工处理中 {{ corpusProgress.manual_pending }}
+        人工处理中 {{ corpusProgress.manual_pending }} · 曾失败未完成 {{ corpusProgress.failed_pending || 0 }}
+      </p>
+      <p v-if="corpusProgress.global_total != null">
+        全部机型：原始数据 {{ corpusProgress.global_total }} · AI 已完成
+        {{ corpusProgress.global_ai_completed || 0 }} · 待归属机型 {{ corpusProgress.unassigned_count || 0 }}
       </p>
       <p v-if="corpusProgress.batch">
         批次 #{{ corpusProgress.batch.id }} · {{ batchStatusLabel(corpusProgress.batch.status) }} ·
@@ -677,7 +680,7 @@ onUnmounted(() => {
     </el-alert>
     <div v-loading="qualityLoading" class="metric-grid">
       <el-card shadow="never"
-        ><span>AI 已分析量</span><strong>{{ quality?.total_runs || 0 }}</strong></el-card
+        ><span>AI 已分析量</span><strong>{{ corpusProgress?.ai_completed || 0 }}</strong></el-card
       >
       <el-card shadow="never"
         ><span>有效分析量</span><strong>{{ quality?.successful_runs || 0 }}</strong></el-card
@@ -753,7 +756,7 @@ onUnmounted(() => {
     <div v-loading="loading" class="analysis-list">
       <el-empty
         v-if="!loading && !error && !items.length"
-        description="暂无结构化分析结果；自动流水线将在治理通过且预算可用时运行"
+        description="暂无结构化分析结果；自动流水线将在模型可用且预算允许时处理原始数据"
       />
       <el-card v-for="item in items" :key="item.id" class="analysis-card" shadow="hover">
         <template #header>
