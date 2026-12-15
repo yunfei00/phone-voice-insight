@@ -171,6 +171,8 @@ class OpenAICompatibleProvider(AIProvider):
                 follow_redirects=False,
                 trust_env=False,
             )
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise AIProviderError("AI_CONNECTION_FAILED", "AI service connection failed", retriable=True) from exc
         except httpx.TimeoutException as exc:
             raise AIProviderError("AI_TIMEOUT", "AI request timed out", retriable=True) from exc
         except httpx.HTTPError as exc:
