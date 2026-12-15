@@ -45,7 +45,7 @@ from apps.analysis.tasks import (
     run_structured_analysis_batch_task,
 )
 from apps.products.models import Product
-from apps.reviews.models import ReviewRecord
+from apps.reviews.models import PendingHonorReview, ReviewRecord
 from apps.reviews.services.raw_analysis import ai_feedback_reviews, raw_analysis_reviews
 from apps.sources.models import DataSource
 
@@ -451,11 +451,14 @@ class StructuredBatchViewSet(ViewSet):
         )
         remaining = pending.count()
         ai_completed = corpus.filter(id__in=completed).count()
+        failed_pending = pending.filter(
+            pk__in=AnalysisRun.objects.filter(status=StructuredRunStatus.FAILED).values("content_id")
+        ).count()
         manual_handled = (
             corpus.exclude(id__in=completed)
             .filter(
                 id__in=StructuredManualDisposition.objects.filter(
-                    status__in=("EXCLUDED", "APPROVED"),
+                    status="EXCLUDED",
                 ).values("content_id")
             )
             .count()
@@ -500,6 +503,15 @@ class StructuredBatchViewSet(ViewSet):
                 "manual_excluded": manual_excluded,
                 "manual_pending": manual_pending,
                 "remaining": remaining,
+                "failed_pending": failed_pending,
+                "global_total": raw_analysis_reviews().count(),
+                "global_ai_completed": raw_analysis_reviews().filter(
+                    pk__in=AnalysisRun.objects.filter(
+                        is_current=True,
+                        status__in=(StructuredRunStatus.SUCCEEDED, StructuredRunStatus.REVIEW_REQUIRED),
+                    ).values("content_id")
+                ).count(),
+                "unassigned_count": PendingHonorReview.objects.count(),
                 "active": active is not None,
                 "batch": StructuredBatchSerializer(active or latest).data if (active or latest) else None,
             }
