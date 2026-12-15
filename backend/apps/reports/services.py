@@ -577,8 +577,6 @@ def generate_report(
 def today_token_usage() -> int:
     today = timezone.localdate()
     start = timezone.make_aware(datetime.combine(today, time.min), timezone.get_current_timezone())
-    governance = ReviewQuality.objects.none()  # keeps imports and query construction explicit for type checking
-    del governance
     from apps.reviews.models import GovernanceAIBatch
 
     governance_tokens = sum(
