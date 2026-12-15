@@ -3,6 +3,7 @@ from __future__ import annotations
 from unittest.mock import patch
 
 import pytest
+from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from rest_framework.test import APIClient
 
@@ -81,7 +82,7 @@ def test_service_import_and_rename_preserve_model_ids(api_client: APIClient) -> 
 
 @pytest.mark.django_db
 def test_service_failure_skips_siblings_but_not_other_services(api_client: APIClient) -> None:
-    user = api_client.handler._force_user
+    user = get_user_model().objects.get(username="test-admin")
     service = AIModelService.objects.create(user=user, name="A", provider="fake")
     other = AIModelService.objects.create(user=user, name="B", provider="fake")
     a = AssistantModelProfile.objects.create(user=user, name="A1", provider="fake", model="a", service=service)
