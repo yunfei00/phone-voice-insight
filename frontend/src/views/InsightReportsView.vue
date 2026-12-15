@@ -89,7 +89,9 @@ function format(value: string | null): string {
   return value ? new Date(value).toLocaleString('zh-CN') : '暂无'
 }
 onMounted(async () => {
-  products.value = (await getProducts({ page_size: 100, is_active: true, show_in_dashboard: true })).results
+  products.value = (
+    await getProducts({ page_size: 100, is_active: true, show_in_dashboard: true })
+  ).results
   try {
     const saved = await getPagePreference('insight-reports')
     if (
