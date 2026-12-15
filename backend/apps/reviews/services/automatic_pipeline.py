@@ -121,7 +121,8 @@ def run_automatic_pipeline(product_id: int, source_id: int | None = None) -> Aut
     owner_id = configuration.user_id if configuration else None
     if owner_id is None:
         owner_id = (
-            get_user_model().objects.filter(is_active=True)
+            get_user_model()
+            .objects.filter(is_active=True)
             .filter(Q(is_superuser=True) | Q(profile__role=UserRole.ADMIN))
             .order_by("pk")
             .values_list("pk", flat=True)
