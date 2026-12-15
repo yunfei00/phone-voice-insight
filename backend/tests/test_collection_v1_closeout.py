@@ -405,3 +405,129 @@ def test_resume_selected_cancelled_checkpoint_after_newer_partial_scan(
     assert old.last_checkpoint["scanned_topic_pages"] == 100
     assert old.discovered_threads.filter(status="SUCCESS").count() == 1
     assert newer.discovered_threads.count() == 1
+
+
+@pytest.mark.django_db
+@pytest.mark.parametrize("error_code", ["HTTP_5XX", "COLLECTION_ERROR"])
+def test_completed_full_scan_finalizes_without_fetching_failed_posts(
+    source_target: SourceTarget,
+    monkeypatch: pytest.MonkeyPatch,
+    api_client: APIClient,
+    error_code: str,
+) -> None:
+    from apps.sources.models import DataSource
+
+    source_target.source = DataSource.objects.get_or_create(
+        code="HONOR_CLUB", defaults={"name": "荣耀俱乐部", "source_type": "COMMUNITY"}
+    )[0]
+    source_target.save(update_fields=("source",))
+    _mark_valid(source_target)
+    queued: list[int] = []
+
+    def enqueue(task_id: int, **_kwargs: object) -> object:
+        queued.append(task_id)
+        return type("R", (), {"id": "test"})()
+
+    monkeypatch.setattr("apps.collection.tasks.enqueue_collection_task", enqueue)
+    task = CollectionTask.objects.create(
+        source_target=source_target,
+        task_type="FULL",
+        status=CollectionStatus.FAILED,
+        error_message="FULL_VERIFICATION_FAILED: unresolved=3998, 3999, 4000",
+        last_checkpoint={
+            "phase": "completed",
+            "completed": True,
+            "scanned_topic_pages": 4,
+            "expected_topic_pages": 4,
+        },
+    )
+    state, _ = CollectionTargetState.objects.update_or_create(
+        source_target=source_target,
+        defaults={"last_full_task": task, "status": CollectionTargetStatus.DEGRADED, "last_error": task.error_message},
+    )
+    CollectionDiscoveredThread.objects.bulk_create(
+        [
+            CollectionDiscoveredThread(
+                task=task,
+                thread_id=str(index),
+                thread_url=f"https://club.honor.com/cn/thread-{index}-1-1.html",
+                topic_page=1 + (index - 1) // 1000,
+                status="SUCCESS" if index <= 3997 else "FAILED",
+                attempts=1 if index <= 3997 else 5,
+                last_error="" if index <= 3997 else f"{error_code}: isolated detail failure",
+            )
+            for index in range(1, 4001)
+        ],
+        batch_size=500,
+    )
+    url = f"/api/v1/collection-targets/{state.pk}/start-smart/"
+    response = api_client.post(url, {}, format="json")
+    if error_code == "COLLECTION_ERROR":
+        assert response.status_code == 409
+        assert response.data["code"] == "FINALIZE_CONFIRM_REQUIRED"
+        response = api_client.post(url, {"accept_exceptions_task_id": task.pk}, format="json")
+    assert response.status_code == 200
+    assert response.data["status"] == "SUCCESS"
+    assert not queued
+    task.refresh_from_db()
+    state.refresh_from_db()
+    assert task.status == CollectionStatus.SUCCESS
+    assert task.completion_verified
+    assert state.full_verified
+    assert state.active_task_id is None
+    assert task.verification_report["accepted_unresolved_threads"] == 3
+    assert task.verification_report["previous_task_error"].startswith("FULL_VERIFICATION_FAILED")
+    assert task.discovered_threads.filter(status="FAILED", attempts=5).count() == 3
+    assert task.discovered_threads.filter(status="SUCCESS").count() == 3997
+    if error_code == "COLLECTION_ERROR":
+        assert task.verification_report["accepted_by_admin_id"]
+    incremental = start_smart_collection(source_target.pk)
+    assert incremental.task.task_type == "INCREMENTAL"
+    assert queued == [incremental.task.pk]
+
+
+@pytest.mark.django_db
+def test_accept_exceptions_cannot_finalize_incomplete_discovery(
+    source_target: SourceTarget, api_client: APIClient
+) -> None:
+    from apps.sources.models import DataSource
+
+    source_target.source = DataSource.objects.get_or_create(
+        code="HONOR_CLUB", defaults={"name": "荣耀俱乐部", "source_type": "COMMUNITY"}
+    )[0]
+    source_target.save(update_fields=("source",))
+    _mark_valid(source_target)
+    task = CollectionTask.objects.create(
+        source_target=source_target,
+        task_type="FULL",
+        status=CollectionStatus.FAILED,
+        error_message="FULL_VERIFICATION_FAILED: unresolved=1",
+        last_checkpoint={
+            "phase": "completed",
+            "completed": True,
+            "scanned_topic_pages": 1,
+            "expected_topic_pages": 2,
+        },
+    )
+    CollectionDiscoveredThread.objects.create(
+        task=task,
+        thread_id="1",
+        thread_url="https://club.honor.com/cn/thread-1-1-1.html",
+        topic_page=1,
+        status="FAILED",
+        attempts=5,
+        last_error="HTTP_5XX: unavailable",
+    )
+    state, _ = CollectionTargetState.objects.update_or_create(
+        source_target=source_target, defaults={"last_full_task": task, "last_error": task.error_message}
+    )
+    response = api_client.post(
+        f"/api/v1/collection-targets/{state.pk}/start-smart/",
+        {"accept_exceptions_task_id": task.pk},
+        format="json",
+    )
+    assert response.status_code == 409
+    task.refresh_from_db()
+    state.refresh_from_db()
+    assert task.status == CollectionStatus.FAILED
+    assert not state.full_verified
