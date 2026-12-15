@@ -262,7 +262,10 @@ class DashboardPreferenceView(APIView):
         from apps.products.models import Product
         from apps.sources.models import DataSource
 
-        if data.get("product_id") and not Product.objects.filter(pk=data["product_id"], is_active=True, show_in_dashboard=True).exists():
+        if (
+            data.get("product_id")
+            and not Product.objects.filter(pk=data["product_id"], is_active=True, show_in_dashboard=True).exists()
+        ):
             return Response({"product_id": ["产品不存在或已停用"]}, status=400)
         if data.get("source_id") and not DataSource.objects.filter(pk=data["source_id"], is_active=True).exists():
             return Response({"source_id": ["来源不存在或已停用"]}, status=400)
