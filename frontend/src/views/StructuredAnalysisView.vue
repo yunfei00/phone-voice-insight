@@ -537,9 +537,7 @@ onUnmounted(() => {
           "
         />
         <p v-if="corpusProgress.active">
-          已有分析任务 · 当前范围 {{ corpusProgress.running }} 条处理中、{{
-            corpusProgress.queued
-          }}
+          已有分析任务 · 当前范围 {{ corpusProgress.running }} 条处理中、{{ corpusProgress.queued }}
           条排队。可在任务中心暂停或查看详情。
         </p>
         <p v-else-if="corpusProgress.remaining === 0">当前范围已全部完成。</p>
