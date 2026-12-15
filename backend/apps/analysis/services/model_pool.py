@@ -530,9 +530,11 @@ def member_status_rows() -> list[dict[str, Any]]:
     )
     profile_ids = [member.profile_id for member in members]
     loaded = loaded_statuses([member.profile for member in members])
-    latest_failure = AnalysisRun.objects.filter(
-        pool_profile_id=OuterRef("pool_profile_id"), status=StructuredRunStatus.FAILED
-    ).exclude(error_code__startswith="POOL_").order_by("-pk")
+    latest_failure = (
+        AnalysisRun.objects.filter(pool_profile_id=OuterRef("pool_profile_id"), status=StructuredRunStatus.FAILED)
+        .exclude(error_code__startswith="POOL_")
+        .order_by("-pk")
+    )
     counts = {
         row["pool_profile_id"]: row
         for row in AnalysisRun.objects.filter(pool_profile_id__in=profile_ids)
@@ -589,7 +591,9 @@ def member_status_rows() -> list[dict[str, Any]]:
                 "failed_attempts": stats.get("failed_attempts", 0),
                 "average_latency_ms": stats.get("average_latency_ms"),
                 "last_error_detail": stats.get("last_error_detail") or "",
-                "ollama_keep_alive": member.profile.effective_ollama_keep_alive if member.profile.provider == "ollama" else None,
+                "ollama_keep_alive": member.profile.effective_ollama_keep_alive
+                if member.profile.provider == "ollama"
+                else None,
                 **loaded.get(member.profile_id, {}),
                 "last_error": member.last_error,
                 "cooldown_until": member.cooldown_until,
