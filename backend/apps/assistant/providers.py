@@ -246,7 +246,9 @@ class AssistantProviderClient:
         if response.status_code >= 300:
             raise AIProviderError(
                 "ASSISTANT_PROVIDER_ERROR",
-                safe_server_detail(response) if response.status_code >= 500 else f"模型服务返回 HTTP {response.status_code}。",
+                safe_server_detail(response)
+                if response.status_code >= 500
+                else f"模型服务返回 HTTP {response.status_code}。",
                 http_status=response.status_code,
                 retriable=response.status_code >= 500,
             )
