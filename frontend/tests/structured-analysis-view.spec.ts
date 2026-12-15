@@ -7,7 +7,8 @@ import {
   getStructuredAggregates,
   getStructuredAnalyses,
   getStructuredBatches,
-  getStructuredCorpusProgress,
+  getRawAnalysisProgress,
+  startRawAnalysis,
   getStructuredModelPool,
   getStructuredQuality,
   getTaxonomy,
@@ -16,17 +17,16 @@ import type { StructuredAggregates } from '@/types/api'
 import StructuredAnalysisView from '@/views/StructuredAnalysisView.vue'
 
 vi.mock('@/api', () => ({
-  createStructuredBatch: vi.fn(),
+  startRawAnalysis: vi.fn(),
   getStructuredAnalyses: vi.fn(),
   getStructuredAggregates: vi.fn(),
   getStructuredBatches: vi.fn(),
-  getStructuredCorpusProgress: vi.fn(),
+  getRawAnalysisProgress: vi.fn(),
   getStructuredModelPool: vi.fn(),
   getStructuredQuality: vi.fn(),
   getProducts: vi.fn(),
   getTaxonomy: vi.fn(),
   reviewStructuredAnalysis: vi.fn(),
-  runAllStructuredAnalysis: vi.fn(),
 }))
 
 const emptyAggregates = (opinionCount = 0): StructuredAggregates => ({
@@ -40,12 +40,24 @@ const emptyAggregates = (opinionCount = 0): StructuredAggregates => ({
   high_frequency_clusters: [],
 })
 
+const progress = (total: number, done: number, active = false) => ({
+  total,
+  ai_completed: done,
+  remaining: total - done,
+  active,
+  failed_pending: 0,
+  active_batch_count: active ? 1 : 0,
+  running: active ? 1 : 0,
+  queued: active ? total - done : 0,
+  unassigned_count: 0,
+})
+
 const products = {
   count: 2,
   next: null,
   previous: null,
   results: [
-    { id: 1, name: '荣耀 Power', brand_name: '荣耀' },
+    { id: 1, name: '荣耀 Power', brand: { id: 11, name: '荣耀' } },
     { id: 2, name: '荣耀 Power2', brand_name: '荣耀' },
   ],
 }
@@ -71,7 +83,7 @@ async function flush(delay = 0): Promise<void> {
 function mountView(): {
   app: ReturnType<typeof createApp>
   container: HTMLDivElement
-  vm: { selectedProduct?: number; changeProduct: () => Promise<void> }
+  vm: { selectedProduct?: number; selectedBrand: number; changeProduct: () => Promise<void>; changeBrand: () => Promise<void>; startAnalysis: () => Promise<void> }
 } {
   const container = document.createElement('div')
   document.body.appendChild(container)
@@ -79,7 +91,10 @@ function mountView(): {
   app.use(ElementPlus)
   const vm = app.mount(container) as unknown as {
     selectedProduct?: number
+    selectedBrand: number
     changeProduct: () => Promise<void>
+    changeBrand: () => Promise<void>
+    startAnalysis: () => Promise<void>
   }
   return { app, container, vm }
 }
@@ -87,6 +102,7 @@ function mountView(): {
 describe('StructuredAnalysisView', () => {
   beforeEach(() => {
     document.body.innerHTML = ''
+    localStorage.clear()
     vi.clearAllMocks()
     vi.mocked(getStructuredModelPool).mockResolvedValue({ models: [] })
     vi.mocked(getTaxonomy).mockResolvedValue({
@@ -117,13 +133,8 @@ describe('StructuredAnalysisView', () => {
       previous: null,
       results: [],
     })
-    vi.mocked(getStructuredCorpusProgress).mockResolvedValue({
-      total: 0,
-      completed: 0,
-      remaining: 0,
-      active: false,
-      batch: null,
-    })
+    vi.mocked(getRawAnalysisProgress).mockResolvedValue(progress(0, 0))
+    vi.mocked(startRawAnalysis).mockResolvedValue({ queued: 8, batch_ids: [1] })
   })
 
   afterEach(() => {
@@ -143,7 +154,7 @@ describe('StructuredAnalysisView', () => {
     expect(getStructuredQuality).toHaveBeenCalledOnce()
     expect(getStructuredAggregates).toHaveBeenCalledOnce()
     expect(getStructuredBatches).toHaveBeenCalledOnce()
-    expect(container.textContent).toContain('自动流水线将在治理通过且预算可用时运行')
+    expect(container.textContent).toContain('暂无结构化分析结果，请点击开始分析')
     app.unmount()
   })
 
@@ -152,13 +163,7 @@ describe('StructuredAnalysisView', () => {
     vi.mocked(getStructuredAggregates).mockRejectedValue(
       Object.assign(new Error('timeout'), { code: 'ECONNABORTED' }),
     )
-    vi.mocked(getStructuredCorpusProgress).mockResolvedValue({
-      total: 10,
-      completed: 2,
-      remaining: 8,
-      active: true,
-      batch: null,
-    })
+    vi.mocked(getRawAnalysisProgress).mockResolvedValue(progress(10, 2, true))
     const messageSpy = vi.spyOn(ElMessage, 'error')
     const { app, container } = mountView()
     await vi.waitFor(() => expect(getStructuredAggregates).toHaveBeenCalledTimes(3), {
@@ -166,9 +171,9 @@ describe('StructuredAnalysisView', () => {
     })
     await flush()
 
-    expect(getStructuredCorpusProgress).toHaveBeenCalled()
+    expect(getRawAnalysisProgress).toHaveBeenCalled()
     expect(container.textContent).toContain('聚合统计加载失败，任务进度仍会继续更新')
-    expect(container.textContent).toContain('有效语料 10')
+    expect(container.textContent).toContain('原始数据10')
     expect(container.textContent).toContain('暂无结构化分析结果')
     expect(messageSpy).not.toHaveBeenCalled()
     app.unmount()
@@ -192,18 +197,18 @@ describe('StructuredAnalysisView', () => {
   it('任务运行期间每 5 秒刷新进度并在完成时刷新统计', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     vi.mocked(getProducts).mockResolvedValue(products as never)
-    vi.mocked(getStructuredCorpusProgress)
-      .mockResolvedValueOnce({ total: 10, completed: 2, remaining: 8, active: true, batch: null })
-      .mockResolvedValueOnce({ total: 10, completed: 10, remaining: 0, active: false, batch: null })
+    vi.mocked(getRawAnalysisProgress)
+      .mockResolvedValueOnce(progress(10, 2, true))
+      .mockResolvedValueOnce(progress(10, 10))
     const { app } = mountView()
     await flush(20)
-    expect(getStructuredCorpusProgress).toHaveBeenCalledTimes(1)
+    expect(getRawAnalysisProgress).toHaveBeenCalledTimes(1)
     expect(getStructuredAggregates).toHaveBeenCalledTimes(1)
 
     await vi.advanceTimersByTimeAsync(5000)
     await flush(20)
 
-    expect(getStructuredCorpusProgress).toHaveBeenCalledTimes(2)
+    expect(getRawAnalysisProgress).toHaveBeenCalledTimes(2)
     expect(getStructuredAggregates).toHaveBeenCalledTimes(2)
     expect(getStructuredQuality).toHaveBeenCalledTimes(2)
     app.unmount()
@@ -216,6 +221,9 @@ describe('StructuredAnalysisView', () => {
       params.product === 1 ? firstProduct.promise : Promise.resolve(emptyAggregates(9)),
     )
     const { app, container, vm } = mountView()
+    await flush(20)
+    vm.selectedProduct = 1
+    void vm.changeProduct()
     await flush(20)
 
     vm.selectedProduct = 2
@@ -244,16 +252,38 @@ describe('StructuredAnalysisView', () => {
     expect(clearIntervalSpy).toHaveBeenCalledTimes(3)
   })
 
+  it('默认全部原始数据，仅通过同一个开始入口选择品牌与型号', async () => {
+    vi.mocked(getProducts).mockResolvedValue(products as never)
+    vi.mocked(getRawAnalysisProgress).mockResolvedValue(progress(10, 2))
+    const { app, container, vm } = mountView()
+    await flush(20)
+    expect(vm.selectedProduct).toBe(0)
+    expect(getRawAnalysisProgress).toHaveBeenCalledWith({}, expect.anything())
+    expect(container.textContent).not.toContain('有效语料')
+    expect(container.textContent).not.toContain('历史数据重新分类')
+    await vm.startAnalysis()
+    expect(startRawAnalysis).toHaveBeenLastCalledWith({})
+    vm.selectedBrand = 11
+    await vm.changeBrand()
+    await vm.startAnalysis()
+    expect(startRawAnalysis).toHaveBeenLastCalledWith({ brand_id: 11 })
+    vm.selectedProduct = 2
+    await vm.changeProduct()
+    await vm.startAnalysis()
+    expect(startRawAnalysis).toHaveBeenLastCalledWith({ brand_id: 11, product_id: 2 })
+    app.unmount()
+  })
+
   it('页面卸载后停止进度刷新', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] })
     vi.mocked(getProducts).mockResolvedValue(products as never)
     const { app } = mountView()
     await flush(20)
-    expect(getStructuredCorpusProgress).toHaveBeenCalledTimes(1)
+    expect(getRawAnalysisProgress).toHaveBeenCalledTimes(1)
 
     app.unmount()
     await vi.advanceTimersByTimeAsync(15_000)
 
-    expect(getStructuredCorpusProgress).toHaveBeenCalledTimes(1)
+    expect(getRawAnalysisProgress).toHaveBeenCalledTimes(1)
   })
 })
