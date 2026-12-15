@@ -427,7 +427,7 @@ onUnmounted(() => {
       <el-table-column prop="product_name" label="机型" /><el-table-column
         prop="status"
         label="状态"
-      /><el-table-column label="进度"
+      /><el-table-column label="进度" width="130" class-name="task-progress-column"
         ><template #default="{ row }"
           >{{ row.success_count + row.failed_count + row.skipped_count }}/{{
             row.requested_count
@@ -593,6 +593,9 @@ onUnmounted(() => {
 .tasks p,
 small {
   color: #6b7280;
+}
+.tasks :deep(.task-progress-column .cell) {
+  white-space: nowrap;
 }
 .advanced-settings {
   display: flex;
