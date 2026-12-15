@@ -1,13 +1,18 @@
 <script setup lang="ts">
 import { onMounted, onUnmounted, ref } from 'vue'
-import { getStructuredModelPool } from '@/api'
+import { ElMessage, ElMessageBox } from 'element-plus'
+import { getStructuredModelPool, resetStructuredModelStatistics } from '@/api'
 import type { StructuredModelPoolStatus } from '@/types/api'
 
 const models = ref<StructuredModelPoolStatus[]>([])
 const error = ref(false)
+const scope = ref<'current' | 'history'>('current')
+const resetAt = ref<string | null>(null)
+const resetting = ref(false)
+const refreshing = ref(false)
+let generation = 0
 let timer: ReturnType<typeof setInterval> | undefined
 let disposed = false
-let loading = false
 const labels: Record<StructuredModelPoolStatus['status'], string> = {
   DISABLED: '已停用',
   COOLDOWN: '冷却中 · 自动恢复',
@@ -17,18 +22,53 @@ const labels: Record<StructuredModelPoolStatus['status'], string> = {
 }
 
 async function refresh(): Promise<void> {
-  if (loading || disposed) return
-  loading = true
+  if (refreshing.value || resetting.value || disposed) return
+  const requestGeneration = generation
+  refreshing.value = true
   try {
-    const result = await getStructuredModelPool()
-    if (!disposed) {
+    const result = await getStructuredModelPool(scope.value)
+    if (!disposed && requestGeneration === generation) {
       models.value = result.models
+      resetAt.value = result.reset_at
       error.value = false
     }
   } catch {
-    if (!disposed) error.value = true
+    if (!disposed && requestGeneration === generation) error.value = true
   } finally {
-    loading = false
+    refreshing.value = false
+    if (!disposed && requestGeneration !== generation && !resetting.value) void refresh()
+  }
+}
+
+function changeScope(): void {
+  generation += 1
+  models.value = []
+  void refresh()
+}
+
+async function resetStatistics(): Promise<void> {
+  try {
+    await ElMessageBox.confirm(
+      '所有模型将从现在开始重新计数。历史结果、原始数据、冷却状态和运行任务均不受影响；本次重置前已开始的分析不计入新统计。',
+      '重置模型统计',
+      { type: 'warning', confirmButtonText: '确认重置', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  resetting.value = true
+  generation += 1
+  try {
+    const result = await resetStructuredModelStatistics()
+    resetAt.value = result.reset_at
+    scope.value = 'current'
+    models.value = []
+    ElMessage.success('已重置模型统计')
+  } catch {
+    ElMessage.error('重置失败，请重试')
+  } finally {
+    resetting.value = false
+    void refresh()
   }
 }
 
@@ -43,8 +83,23 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <el-card v-if="models.length" shadow="never">
-    <template #header><strong>多模型运行状态</strong></template>
+  <el-card v-if="models.length || resetting || refreshing" shadow="never">
+    <template #header>
+      <div class="pool-header">
+        <strong>多模型运行状态</strong>
+        <div class="pool-actions">
+          <el-radio-group v-model="scope" :disabled="resetting" @change="changeScope">
+            <el-radio-button value="current">当前统计</el-radio-button>
+            <el-radio-button value="history">历史累计</el-radio-button>
+          </el-radio-group>
+          <el-button :loading="resetting" :disabled="!models.length" @click="resetStatistics">
+            重置模型统计
+          </el-button>
+        </div>
+      </div>
+    </template>
+    <p v-if="scope === 'current' && resetAt">统计起点：{{ new Date(resetAt).toLocaleString() }}（重置后开始的分析）</p>
+    <p v-else>统计范围：历史累计</p>
     <el-alert
       v-if="error"
       title="状态刷新失败，当前显示上次结果"
@@ -72,13 +127,16 @@ onUnmounted(() => {
       <el-table-column label="执行 / 并发" width="120">
         <template #default="{ row }">{{ row.running }} / {{ row.concurrency }}</template>
       </el-table-column>
-      <el-table-column label="已处理（条）" width="120" sortable prop="processed_count">
+      <el-table-column label="成功处理（条）" width="120" sortable prop="processed_count">
         <template #default="{ row }">
           <strong>{{ row.processed_count?.toLocaleString() ?? '—' }}</strong>
         </template>
       </el-table-column>
-      <el-table-column label="失败次数" width="100" sortable prop="failed_attempts">
+      <el-table-column label="分析失败（次）" width="100" sortable prop="failed_attempts">
         <template #default="{ row }">{{ row.failed_attempts?.toLocaleString() ?? '—' }}</template>
+      </el-table-column>
+      <el-table-column label="成功率" width="100" sortable prop="success_rate">
+        <template #default="{ row }">{{ row.success_rate == null ? '—' : row.success_rate + '%' }}</template>
       </el-table-column>
       <el-table-column label="Ollama 加载状态" min-width="150">
         <template #default="{ row }">
@@ -105,8 +163,19 @@ onUnmounted(() => {
         </template>
       </el-table-column>
     </el-table>
-    <p>已处理为该模型累计成功分析的去重记录数，失败次数含失败后重试的分析尝试。</p>
+    <p>成功处理为所选统计范围内的去重记录数；成功率按成功与失败的分析执行次数计算，不是最终任务成功率。</p>
     <p>历史记录仅统计可确认归属的模型；任务暂停或 Worker 中断不计为模型分析失败。</p>
     <p>平均耗时为成功分析记录的响应耗时统计；加载状态仅查询 Ollama，不触发模型加载。</p>
   </el-card>
 </template>
+
+<style scoped>
+.pool-header,
+.pool-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+</style>
