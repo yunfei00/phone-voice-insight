@@ -248,12 +248,21 @@ export const getCollectionTargets = async (
 
 export const startSmartCollection = async (
   stateId: number,
+  acceptExceptionsTaskId?: number,
 ): Promise<{
   task_id: number
   task_type?: 'FULL' | 'INCREMENTAL'
   existing?: boolean
   status: string
-}> => (await apiClient.post(`/collection-targets/${stateId}/start-smart/`)).data
+}> =>
+  (
+    await apiClient.post(
+      `/collection-targets/${stateId}/start-smart/`,
+      acceptExceptionsTaskId === undefined
+        ? undefined
+        : { accept_exceptions_task_id: acceptExceptionsTaskId },
+    )
+  ).data
 
 export const startFullCollection = async (stateId: number): Promise<CollectionTaskRunResponse> =>
   (await apiClient.post<CollectionTaskRunResponse>(`/collection-targets/${stateId}/start-full/`))
