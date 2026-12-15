@@ -258,7 +258,9 @@ class AssistantOrchestrator:
                 planning_index = index
                 break
             else:
-                raise AIProviderError("ASSISTANT_MODELS_UNAVAILABLE", "已选智能助手模型均无法完成请求，请检查模型状态。")
+                raise AIProviderError(
+                    "ASSISTANT_MODELS_UNAVAILABLE", "已选智能助手模型均无法完成请求，请检查模型状态。"
+                )
             plans = native_plan if isinstance(native_plan, list) else [native_plan] if native_plan else []
             plans = [(name, args) for name, args in plans if name in TOOL_MODELS and isinstance(args, dict)]
             route_mode = "native_tool_call" if plans else "controlled_fallback"
