@@ -47,7 +47,7 @@ from apps.analysis.tasks import (
 )
 from apps.products.models import Product
 from apps.reviews.models import ReviewRecord
-from apps.reviews.services.final_corpus import final_corpus_reviews
+from apps.reviews.services.final_corpus import final_corpus_reviews, published_feedback_reviews
 from apps.sources.models import DataSource
 
 
@@ -822,7 +822,7 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
             run__status=StructuredRunStatus.SUCCEEDED,
             schema_valid=True,
             review_required=False,
-            content_id__in=final_corpus_reviews().values("pk"),
+            content_id__in=published_feedback_reviews().values("pk"),
         )
         analyses = analyses.filter(content__product__is_active=True, content__product__show_in_dashboard=True)
         if product := request.query_params.get("product"):
@@ -958,7 +958,7 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
             run__status=StructuredRunStatus.SUCCEEDED,
             schema_valid=True,
             review_required=False,
-            content_id__in=final_corpus_reviews().values("pk"),
+            content_id__in=published_feedback_reviews().values("pk"),
         )
         aspects = OpinionAspect.objects.filter(analysis__in=analyses)
         by_domain = list(aspects.values("aspect_code").annotate(count=Count("id")).order_by("-count"))
