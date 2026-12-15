@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import type { FormInstance, FormRules } from 'element-plus'
-import { ElMessage, ElMessageBox } from 'element-plus'
+import { ElDialog, ElMessage, ElMessageBox } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 
 import {
@@ -26,10 +26,15 @@ import type {
   StructuredModelPoolConfig,
 } from '@/types/api'
 import { useAuthStore } from '@/stores/auth'
+import AIServiceCatalog from '@/components/AIServiceCatalog.vue'
 
 const auth = useAuthStore()
 const assistantModels = ref<AssistantModelList>()
 const selectedProfileId = ref<number | null>(null)
+const tab = ref('services')
+const editorOpen = ref(false)
+const automaticName = ref(false)
+const managedProfile = computed(() => assistantModels.value?.results.find((item) => item.id === selectedProfileId.value)?.service_id != null)
 const assistantSelection = ref<number[]>([])
 const assistantOptions = reactive<Record<number, AssistantModelPoolConfig>>({})
 function syncAssistantOptions(ids: number[]): void {
@@ -127,6 +132,8 @@ async function loadConfiguration(): Promise<void> {
 }
 
 function editProfile(profile: AssistantModelProfile): void {
+  automaticName.value = Boolean(profile.automatic_name)
+  editorOpen.value = true
   availableModels.value = []
   displayName.value = profile.name
   selectedProfileId.value = profile.id
@@ -145,25 +152,6 @@ function editProfile(profile: AssistantModelProfile): void {
   })
 }
 
-function newProfile(): void {
-  availableModels.value = []
-  displayName.value = ''
-  selectedProfileId.value = 0
-  configured.value = false
-  maskedKey.value = ''
-  Object.assign(form, {
-    provider: 'openai_compatible',
-    base_url: '',
-    api_key: '',
-    model: '',
-    thinking_mode: '',
-    timeout_seconds: 60,
-    temperature: 0,
-    max_output_tokens: 1500,
-    is_active: true,
-  })
-}
-
 async function removeProfile(profile: AssistantModelProfile): Promise<void> {
   try {
     await ElMessageBox.confirm(
@@ -176,7 +164,7 @@ async function removeProfile(profile: AssistantModelProfile): Promise<void> {
   }
   try {
     await deleteAssistantModel(profile.id)
-    if (selectedProfileId.value === profile.id) await choosePersonal()
+    if (selectedProfileId.value === profile.id) { editorOpen.value = false; selectedProfileId.value = null }
     await loadAssistantModels()
     ElMessage.success('模型已删除')
   } catch (error) {
@@ -190,6 +178,7 @@ async function removeSelectedProfile(): Promise<void> {
 }
 
 async function choosePersonal(): Promise<void> {
+  editorOpen.value = true
   availableModels.value = []
   displayName.value = ''
   selectedProfileId.value = null
@@ -258,6 +247,7 @@ async function saveConfiguration(): Promise<boolean> {
       const profilePayload = {
         ...payload,
         name: displayName.value.trim() || payload.model.trim(),
+        automatic_name: automaticName.value,
       }
       const saved = selectedProfileId.value
         ? await updateAssistantModel(selectedProfileId.value, profilePayload)
@@ -352,7 +342,7 @@ async function loadAssistantModels(): Promise<void> {
     assistantModels.value = await getAssistantModels()
     const assistantPool = assistantModels.value.assistant_models
     assistantSelection.value = assistantPool
-      ? assistantPool.filter((item) => item.is_active).map((item) => item.model_id)
+      ? assistantPool.map((item) => item.model_id)
       : assistantModels.value.assistant_model_id
         ? [assistantModels.value.assistant_model_id]
         : []
@@ -390,7 +380,7 @@ onMounted(() => {
       <div>
         <h1 class="page-title">AI 配置 · 模型管理</h1>
         <p class="page-description">
-          统一管理模型连接参数；结构化分析可启用多个模型并行处理，智能助手仍使用单独指定的模型。
+          统一管理模型连接参数；结构化分析可启用多个模型并行处理，智能助手按优先级故障切换。
         </p>
       </div>
       <el-tag :type="configured ? 'success' : 'warning'">
@@ -406,26 +396,19 @@ onMounted(() => {
       class="notice"
     />
 
-    <div class="settings-layout" :class="{ 'single-column': !auth.isAdmin }">
-      <section v-if="auth.isAdmin" class="panel settings-panel model-library">
-        <h2>统一模型库</h2>
-        <p>选择左侧模型，在右侧编辑配置；新增模型也在右侧完成。</p>
-        <div class="model-actions">
-          <el-button
-            :type="selectedProfileId === null ? 'primary' : 'default'"
-            @click="choosePersonal"
-            >个人默认模型</el-button
-          >
-          <el-button
-            v-for="item in assistantModels?.results"
-            :key="item.id"
-            :type="selectedProfileId === item.id ? 'primary' : 'default'"
-            @click="editProfile(item)"
-            >{{ item.name }}</el-button
-          >
-          <el-button type="success" plain @click="newProfile">+ 新增模型</el-button>
-        </div>
-        <el-divider />
+    <el-tabs v-if="auth.isAdmin" v-model="tab">
+      <el-tab-pane label="模型服务管理" name="services" />
+      <el-tab-pane label="结构化分析模型池" name="structured" />
+      <el-tab-pane label="智能助手模型池" name="assistant" />
+    </el-tabs>
+    <AIServiceCatalog
+      v-if="auth.isAdmin && tab === 'services'"
+      :profiles="assistantModels?.results || []"
+      @refresh="loadAssistantModels"
+      @edit="editProfile"
+      @personal="choosePersonal"
+    />
+    <section v-if="auth.isAdmin && tab === 'structured'" class="panel pool-panel">
         <h3>AI 结构化分析 / AI 任务中心使用模型</h3>
         <div class="model-actions">
           <el-select
@@ -438,7 +421,7 @@ onMounted(() => {
             @change="syncStructuredOptions"
           >
             <el-option
-              v-for="item in assistantModels?.results.filter((profile) => profile.is_active)"
+              v-for="item in assistantModels?.results.filter((profile) => profile.is_active && (profile.service_active !== false))"
               :key="item.id"
               :label="`${item.name}（${item.model}）`"
               :value="item.id"
@@ -478,6 +461,8 @@ onMounted(() => {
             </label>
           </template>
         </div>
+    </section>
+    <section v-if="auth.isAdmin && tab === 'assistant'" class="panel pool-panel">
         <h3>智能助手模型池</h3>
         <div class="model-actions">
           <el-select
@@ -490,7 +475,7 @@ onMounted(() => {
             @change="syncAssistantOptions"
           >
             <el-option
-              v-for="item in assistantModels?.results.filter((profile) => profile.is_active)"
+              v-for="item in assistantModels?.results.filter((profile) => profile.is_active && (profile.service_active !== false))"
               :key="item.id"
               :label="`${item.name}（${item.provider} · ${item.model}）`"
               :value="item.id"
@@ -520,8 +505,14 @@ onMounted(() => {
           </template>
         </div>
       </section>
-      <section class="panel settings-panel">
-        <h2>
+      <component
+        :is="auth.isAdmin ? ElDialog : 'section'"
+        v-model="editorOpen"
+        class="panel settings-panel"
+        width="min(760px, 94vw)"
+        :title="selectedProfileId === null ? '个人默认模型' : '编辑模型'"
+      >
+        <h2 v-if="!auth.isAdmin">
           {{
             selectedProfileId === null
               ? '个人默认模型'
@@ -531,8 +522,9 @@ onMounted(() => {
           }}
         </h2>
         <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
+          <el-alert v-if="managedProfile" title="接口地址及 Key 由所属服务统一管理" type="info" :closable="false" />
           <el-form-item label="接口类型">
-            <el-select v-model="form.provider">
+            <el-select v-model="form.provider" :disabled="managedProfile">
               <el-option label="OpenAI 兼容接口" value="openai_compatible" />
               <el-option label="本地 Ollama" value="ollama" />
             </el-select>
@@ -540,6 +532,7 @@ onMounted(() => {
           <el-form-item label="API 地址" prop="base_url">
             <el-input
               v-model="form.base_url"
+              :disabled="managedProfile"
               :placeholder="
                 form.provider === 'ollama'
                   ? 'http://host.docker.internal:11434'
@@ -547,7 +540,7 @@ onMounted(() => {
               "
             />
           </el-form-item>
-          <el-form-item v-if="form.provider !== 'ollama'" label="API Key" prop="api_key">
+          <el-form-item v-if="!managedProfile && form.provider !== 'ollama'" label="API Key" prop="api_key">
             <el-input
               v-model="form.api_key"
               type="password"
@@ -556,14 +549,16 @@ onMounted(() => {
               :placeholder="maskedKey || '请输入 API Key'"
             />
           </el-form-item>
+          <el-form-item v-if="managedProfile" label="自动命名（继承服务前缀）"><el-switch v-model="automaticName" /></el-form-item>
           <el-form-item v-if="selectedProfileId !== null" label="显示名称（可选）">
             <el-input
               v-model="displayName"
+              :disabled="managedProfile && automaticName"
               :placeholder="form.model || '默认使用实际模型名称'"
               maxlength="80"
             />
             <div class="field-hint">
-              留空默认使用实际模型名称；模型列表和智能助手选择器显示此名称。
+              关闭自动命名后可单独修改显示名称，不影响实际模型标识。
             </div>
           </el-form-item>
           <el-form-item label="实际模型名称" prop="model">
@@ -639,12 +634,15 @@ onMounted(() => {
         <p v-if="updatedAt && selectedProfileId === null" class="updated-at">
           最后更新：{{ new Date(updatedAt).toLocaleString() }}
         </p>
-      </section>
-    </div>
+      </component>
   </div>
 </template>
 
 <style scoped>
+.pool-panel { max-width: 1100px; }
+.pool-panel .pool-member-config { grid-template-columns: minmax(180px, 1fr) repeat(2, minmax(140px, 1fr)); align-items: center; }
+@media (max-width: 760px) { .pool-panel .pool-member-config { grid-template-columns: 1fr; } }
+
 .pool-member-config {
   display: grid;
   gap: 8px;
