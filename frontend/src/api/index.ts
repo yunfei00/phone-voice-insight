@@ -1156,7 +1156,7 @@ export const getManualQueue = async (
   (await apiClient.get('/structured-batches/manual-queue/', { params: status ? { status } : {} }))
     .data
 
-export type PersistedPage = 'ai-assistant' | 'issues' | 'insight-reports' | 'products'
+export type PersistedPage = 'ai-assistant' | 'issues' | 'insight-reports' | 'products' | 'structured-analysis'
 export const getPagePreference = async (page: PersistedPage): Promise<Record<string, unknown>> =>
   (await apiClient.get<Record<string, unknown>>(`/page-preferences/${page}/`)).data
 export const savePagePreference = async (
