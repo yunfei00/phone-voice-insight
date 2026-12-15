@@ -134,10 +134,13 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
             response = httpx.get(endpoint, headers=headers, timeout=10, follow_redirects=False, trust_env=False)
             response.raise_for_status()
             payload = response.json()
-            models = sorted({
-                item[name_key] for item in payload.get(list_key, [])
-                if isinstance(item, dict) and isinstance(item.get(name_key), str) and item[name_key]
-            })
+            models = sorted(
+                {
+                    item[name_key]
+                    for item in payload.get(list_key, [])
+                    if isinstance(item, dict) and isinstance(item.get(name_key), str) and item[name_key]
+                }
+            )
         except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
             return Response({"detail": "获取列表失败，可手动输入模型名称。"}, status=502)
         return Response({"models": models})
