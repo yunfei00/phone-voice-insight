@@ -19,7 +19,7 @@ from apps.assistant.rag import hybrid_search
 from apps.products.models import Product
 from apps.reports import services as report_services
 from apps.reviews.models import RecordType, ReviewRecord
-from apps.reviews.services.final_corpus import final_corpus_reviews
+from apps.reviews.services.final_corpus import published_feedback_reviews
 from apps.reviews.services.thread_tree import (
     annotate_thread_metrics,
     build_reply_tree,
@@ -321,7 +321,7 @@ def search_feedback(value: SearchFeedbackInput) -> dict[str, Any]:
     keyword = str(params.pop("keyword"))
     category = str(params.pop("category", "")).upper()
     limit = int(params.pop("limit", 10))
-    queryset = final_corpus_reviews().select_related("product", "source")
+    queryset = published_feedback_reviews().select_related("product", "source")
     start, end, _, _ = report_services.parse_range(params)
     queryset = queryset.filter(
         Q(published_at__gte=start, published_at__lt=end)
