@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001
 from __future__ import annotations
 
 from typing import Any
@@ -46,8 +47,19 @@ class AIModelServiceSerializer(serializers.ModelSerializer):
     class Meta:
         model = AIModelService
         fields = (
-            "id", "name", "provider", "base_url", "api_key", "api_key_masked", "name_prefix",
-            "is_active", "thinking_mode", "temperature", "timeout_seconds", "max_output_tokens", "model_count",
+            "id",
+            "name",
+            "provider",
+            "base_url",
+            "api_key",
+            "api_key_masked",
+            "name_prefix",
+            "is_active",
+            "thinking_mode",
+            "temperature",
+            "timeout_seconds",
+            "max_output_tokens",
+            "model_count",
         )
 
     def get_api_key_masked(self, obj: AIModelService) -> str:
@@ -109,8 +121,8 @@ class BatchImportSerializer(serializers.Serializer):
 def import_models(service_id: int, names: list[str]) -> tuple[list[AssistantModelProfile], list[str]]:
     service = AIModelService.objects.select_for_update().get(pk=service_id)
     existing = set(service.profiles.values_list("model", flat=True))
-    created = []
-    skipped = []
+    created: list[AssistantModelProfile] = []
+    skipped: list[str] = []
     for model in dict.fromkeys(name.strip() for name in names if name.strip()):
         if model in existing:
             skipped.append(model)
