@@ -16,11 +16,13 @@ from apps.collection.models import (
     CollectionTriggerType,
     DiscoveryStatus,
 )
+from apps.collection.services.honor_full import _verification_report
 from apps.collection.services.orchestration import (
     ACTIVE_STATUSES,
     CollectionAlreadyActive,
     claim_existing_task,
     create_collection_task,
+    release_source_lease,
     release_target,
     shared_collection_allowed,
 )
@@ -64,8 +66,97 @@ def _recoverable_task(target: SourceTarget, task_type: str) -> CollectionTask | 
     return None
 
 
+def _finalize_completed_full(task: CollectionTask, *, accepted_by: int | None = None) -> bool:
+    """Re-evaluate a completed failed full scan without issuing any network request.
+
+    Keep individual FAILED rows and historical execution runs intact for audit and backfill.
+    An administrator can explicitly accept a bounded number of otherwise unclassified
+    detail failures, but never missing list pages or work that has not been attempted.
+    """
+    checkpoint = task.last_checkpoint or {}
+    if (
+        task.source_target.source.code != "HONOR_CLUB"
+        or task.task_type != CollectionTaskType.FULL
+        or task.status != CollectionStatus.FAILED
+        or task.execution_token is not None
+        or checkpoint.get("historical_backfill")
+        or checkpoint.get("phase") != "completed"
+        or checkpoint.get("completed") is not True
+        or not task.error_message.startswith("FULL_VERIFICATION_FAILED:")
+        or task.runs.filter(status=CollectionStatus.RUNNING).exists()
+    ):
+        return False
+
+    report = _verification_report(task, checkpoint, int(checkpoint.get("retry_count", 0)))
+    if report["pending_thread_count"] or not report["discovered_threads"]:
+        return False
+    if report["expected_topic_pages"] <= 0 or report["expected_topic_pages"] != report["scanned_topic_pages"]:
+        return False
+    failures = report["thread_details_failed"]
+    if report["discovered_threads"] != (
+        report["thread_details_success"]
+        + report["product_skipped_threads"]
+        + report["access_blocked_skipped_threads"]
+        + failures
+    ):
+        return False
+    if not report["thread_details_success"] and not report["product_skipped_threads"]:
+        return False
+
+    if not report["completion_verified"]:
+        # Explicit administrator acknowledgement is distinct from automatic
+        # transport-error tolerance: the failed rows are NOT claimed collected.
+        if accepted_by is None or not 0 < failures <= report["isolated_failure_limit"]:
+            return False
+        if any(detail["attempts"] < 1 for detail in report["unresolved_thread_details"]):
+            return False
+        report["completion_verified"] = True
+        report["verification_outcome"] = "COMPLETED_WITH_EXCEPTIONS"
+        report["accepted_unresolved_threads"] = failures
+        report["verification_warnings"].append(
+            "Administrator accepted isolated unresolved posts; details remain available for backfill."
+        )
+
+    now = timezone.now()
+    report["previous_task_error"] = task.error_message
+    report["finalized_without_refetch_at"] = now.isoformat()
+    if accepted_by is not None:
+        report["accepted_by_admin_id"] = accepted_by
+    # Claim the same scope as ordinary collection admission before changing the
+    # baseline. A competing product task must not be overwritten.
+    claim_existing_task(task)
+    task.status = CollectionStatus.SUCCESS
+    task.completion_verified = True
+    task.verification_report = report
+    task.finished_at = now
+    task.error_message = ""
+    task.waiting_reason = ""
+    task.dispatch_token = None
+    task.dispatched_at = None
+    task.heartbeat_at = None
+    task.save(
+        update_fields=(
+            "status",
+            "completion_verified",
+            "verification_report",
+            "finished_at",
+            "error_message",
+            "waiting_reason",
+            "dispatch_token",
+            "dispatched_at",
+            "heartbeat_at",
+            "updated_at",
+        )
+    )
+    release_source_lease(task.pk)
+    release_target(task, success=True, verified=True)
+    return True
+
+
 @transaction.atomic
-def _admit(source_target_id: int) -> tuple[CollectionTask, bool, bool]:
+def _admit(
+    source_target_id: int, *, accept_task_id: int | None = None, accepted_by: int | None = None
+) -> tuple[CollectionTask, bool, bool]:
     target = SourceTarget.objects.select_for_update().select_related("source").get(pk=source_target_id)
     if not shared_collection_allowed(target):
         raise SmartCollectionRejected("AUTHORIZATION_REQUIRED", "共享版块尚未取得自动化采集授权")
@@ -79,6 +170,8 @@ def _admit(source_target_id: int) -> tuple[CollectionTask, bool, bool]:
     state = CollectionTargetState.objects.select_for_update().get(pk=state.pk)
     active = target.collection_tasks.filter(status__in=ACTIVE_STATUSES).order_by("created_at", "id").first()
     if active is not None:
+        if accept_task_id is not None:
+            raise SmartCollectionRejected("COLLECTION_ALREADY_ACTIVE", "请先结束当前采集任务")
         return active, True, False
 
     task_type = CollectionTaskType.INCREMENTAL if state.full_verified else CollectionTaskType.FULL
@@ -87,7 +180,19 @@ def _admit(source_target_id: int) -> tuple[CollectionTask, bool, bool]:
         task_type == CollectionTaskType.FULL or target.product_id is None
     ):
         recovery = _recoverable_task(target, task_type)
+    if accept_task_id is not None and (recovery is None or recovery.pk != accept_task_id or accepted_by is None):
+        raise SmartCollectionRejected("FINALIZE_NOT_ELIGIBLE", "只能结案当前入口最近的完整扫描失败任务")
     if recovery is not None:
+        recovery = CollectionTask.objects.select_for_update().get(pk=recovery.pk)
+        try:
+            if _finalize_completed_full(recovery, accepted_by=accepted_by if accept_task_id is not None else None):
+                return recovery, True, False
+        except CollectionAlreadyActive as exc:
+            raise SmartCollectionRejected("COLLECTION_ALREADY_ACTIVE", str(exc)) from exc
+        if accept_task_id is not None:
+            raise SmartCollectionRejected(
+                "FINALIZE_NOT_ELIGIBLE", "列表未完整扫描、存在未执行帖子或异常数量超过安全范围; 不能直接结案"
+            )
         if recovery.last_checkpoint.get("phase") == "completed":
             recovery.discovered_threads.filter(status=DiscoveryStatus.FAILED).update(
                 status=DiscoveryStatus.PENDING,
@@ -142,8 +247,12 @@ def _mark_submission_failed(task: CollectionTask, error: Exception) -> None:
             release_target(locked, success=False, error=safe_error)
 
 
-def start_smart_collection(source_target_id: int) -> SmartCollectionResult:
-    task, existing, recovered = _admit(source_target_id)
+def start_smart_collection(
+    source_target_id: int, *, accept_task_id: int | None = None, accepted_by: int | None = None
+) -> SmartCollectionResult:
+    task, existing, recovered = _admit(
+        source_target_id, accept_task_id=accept_task_id, accepted_by=accepted_by
+    )
     if existing:
         return SmartCollectionResult(task=task, existing=True, recovered=False)
     from apps.collection.tasks import enqueue_collection_task
