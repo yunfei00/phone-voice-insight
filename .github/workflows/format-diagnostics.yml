@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 7064b0edff56402f5c90883a8cd31b6f0aef0d03
+          ref: b6bee50026505caebb19d8dcc42609f1aec80db3
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 7064b0edff56402f5c90883a8cd31b6f0aef0d03
+          ref: b6bee50026505caebb19d8dcc42609f1aec80db3
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.11.2"
