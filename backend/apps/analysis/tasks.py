@@ -248,7 +248,7 @@ def dispatch_pending_structured_reviews(user_id: int | None = None, product_id: 
     from django.core.cache import cache
 
     from apps.analysis.models import AnalysisRun
-    from apps.reviews.services.final_corpus import final_corpus_reviews
+    from apps.reviews.services.raw_analysis import raw_analysis_reviews
 
     # Disabled by default: legacy periodic dispatch can create unlimited empty batches.
     # Explicit user actions must opt in to this scheduler.
@@ -303,10 +303,10 @@ def dispatch_pending_structured_reviews(user_id: int | None = None, product_id: 
             from apps.analysis.models import StructuredManualDisposition
 
             corpus = (
-                final_corpus_reviews()
+                raw_analysis_reviews()
                 .exclude(pk__in=completed)
                 .exclude(pk__in=failed)
-                .exclude(pk__in=StructuredManualDisposition.objects.values("content_id"))
+                .exclude(pk__in=StructuredManualDisposition.objects.filter(status="EXCLUDED").values("content_id"))
             )
             if product_id is not None:
                 corpus = corpus.filter(product_id=product_id)
@@ -377,7 +377,7 @@ def continue_historical_reclassification(user_id: int, chunk_size: int = 100, af
     """
     from django.db import transaction
 
-    from apps.reviews.services.final_corpus import final_corpus_reviews
+    from apps.reviews.services.raw_analysis import raw_analysis_reviews
 
     if not 1 <= chunk_size <= 500:
         return {"queued": 0, "error_code": "INVALID_CHUNK_SIZE"}
@@ -394,7 +394,7 @@ def continue_historical_reclassification(user_id: int, chunk_size: int = 100, af
         if active.exists():
             return {"queued": 0, "active_batch": active.values_list("id", flat=True).first()}
         attempted = AnalysisRun.objects.filter(batch__corpus_version="structured-reclass-v2").values("content_id")
-        corpus = final_corpus_reviews().filter(pk__gt=after_id).exclude(pk__in=attempted).order_by("id")
+        corpus = raw_analysis_reviews().filter(pk__gt=after_id).exclude(pk__in=attempted).order_by("id")
         first = corpus.first()
         if first is None:
             return {"queued": 0, "complete": True}
