@@ -87,7 +87,10 @@ def _finalize_completed_full(task: CollectionTask, *, accepted_by: int | None = 
     ):
         return False
 
-    report = _verification_report(task, checkpoint, int(checkpoint.get("retry_count", 0)))
+    report = {
+        **(task.verification_report or {}),
+        **_verification_report(task, checkpoint, int(checkpoint.get("retry_count", 0))),
+    }
     if report["pending_thread_count"] or not report["discovered_threads"]:
         return False
     if report["expected_topic_pages"] <= 0 or report["expected_topic_pages"] != report["scanned_topic_pages"]:
@@ -124,6 +127,8 @@ def _finalize_completed_full(task: CollectionTask, *, accepted_by: int | None = 
 
     now = timezone.now()
     report["previous_task_error"] = task.error_message
+    if task.finished_at is not None:
+        report["previous_finished_at"] = task.finished_at.isoformat()
     report["finalized_without_refetch_at"] = now.isoformat()
     if accepted_by is not None:
         report["accepted_by_admin_id"] = accepted_by
