@@ -461,7 +461,7 @@ class StructuredBatchViewSet(ViewSet):
     @action(detail=False, methods=("post",), url_path="start-raw")
     def start_raw(self, request: Request) -> Response:
         product_id, brand_id = self._raw_scope(request.data)
-        result = enqueue_raw_batches(request.user.pk, product_id=product_id, brand_id=brand_id)
+        result = enqueue_raw_batches(cast(User, request.user).pk, product_id=product_id, brand_id=brand_id)
         if result.get("error_code"):
             return Response(result, status=400 if result["error_code"] == "AI_NOT_CONFIGURED" else 409)
         return Response(result, status=202 if result["queued"] else 200)
