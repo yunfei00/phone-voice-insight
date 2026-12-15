@@ -85,12 +85,18 @@ onUnmounted(() => {
           <span v-if="!row.ollama_keep_alive">—</span>
           <span v-else-if="row.ollama_loaded == null">状态未知</span>
           <span v-else-if="!row.ollama_loaded">未加载</span>
-          <span v-else>已加载{{ row.ollama_gpu_percent == null ? '' : ' · GPU ' + row.ollama_gpu_percent + '%' }}</span>
+          <span v-else
+            >已加载{{
+              row.ollama_gpu_percent == null ? '' : ' · GPU ' + row.ollama_gpu_percent + '%'
+            }}</span
+          >
         </template>
       </el-table-column>
       <el-table-column label="平均耗时" width="110" prop="average_latency_ms" sortable>
         <template #default="{ row }">
-          {{ row.average_latency_ms == null ? '—' : (row.average_latency_ms / 1000).toFixed(1) + ' s' }}
+          {{
+            row.average_latency_ms == null ? '—' : (row.average_latency_ms / 1000).toFixed(1) + ' s'
+          }}
         </template>
       </el-table-column>
       <el-table-column label="最近异常" min-width="220" show-overflow-tooltip>
