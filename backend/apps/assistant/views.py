@@ -141,8 +141,15 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
                     if isinstance(item, dict) and isinstance(item.get(name_key), str) and item[name_key]
                 }
             )
-        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
-            return Response({"detail": "获取列表失败，可手动输入模型名称。"}, status=502)
+        except httpx.HTTPStatusError as exc:
+            return Response(
+                {"detail": f"获取模型列表失败：服务返回 HTTP {exc.response.status_code}。可手动输入模型名称。"},
+                status=502,
+            )
+        except httpx.RequestError:
+            return Response({"detail": "无法连接模型列表接口，请检查后端到服务器的网络。"}, status=502)
+        except (ValueError, TypeError, KeyError, AttributeError):
+            return Response({"detail": "模型列表响应格式无效，可手动输入模型名称。"}, status=502)
         return Response({"models": models})
 
     @action(detail=True, methods=("post",), url_path="duplicate")
