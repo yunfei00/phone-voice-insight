@@ -3,7 +3,6 @@
 from django.db.models import OuterRef, Q, QuerySet, Subquery
 
 from apps.analysis.models import AnalysisRun, StructuredAnalysis, StructuredManualDisposition, StructuredRunStatus
-
 from apps.reviews.models import GovernanceAIReview, ReviewQuality, ReviewRecord
 
 
@@ -57,7 +56,9 @@ def published_feedback_reviews() -> QuerySet[ReviewRecord]:
 
 def report_feedback_reviews() -> QuerySet[ReviewRecord]:
     """Match the dashboard's legacy count until a record receives a raw AI decision."""
-    legacy = ReviewQuality.objects.filter(eligible_for_ai=True, is_official_content=False).exclude(
-        review_id__in=raw_ai_completed_ids()
-    ).values("review_id")
+    legacy = (
+        ReviewQuality.objects.filter(eligible_for_ai=True, is_official_content=False)
+        .exclude(review_id__in=raw_ai_completed_ids())
+        .values("review_id")
+    )
     return ReviewRecord.objects.filter(Q(pk__in=legacy) | Q(pk__in=raw_ai_feedback_ids()))
