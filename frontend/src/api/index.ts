@@ -520,6 +520,38 @@ export const getStructuredBatches = async (
     })
   ).data
 
+export interface RawAnalysisScope {
+  product_id?: number
+  brand_id?: number
+}
+
+export interface RawAnalysisProgress {
+  total: number
+  ai_completed: number
+  remaining: number
+  failed_pending: number
+  active: boolean
+  active_batch_count: number
+  running: number
+  queued: number
+}
+
+export const getRawAnalysisProgress = async (
+  scope: RawAnalysisScope = {},
+  options: StructuredRequestOptions = {},
+): Promise<RawAnalysisProgress> =>
+  (
+    await apiClient.get<RawAnalysisProgress>('/structured-batches/raw-progress/', {
+      params: scope,
+      ...structuredRequestConfig(options),
+    })
+  ).data
+
+export const startRawAnalysis = async (
+  scope: RawAnalysisScope = {},
+): Promise<{ queued: number; batch_ids: number[] }> =>
+  (await apiClient.post('/structured-batches/start-raw/', scope)).data
+
 export interface StructuredCorpusProgress {
   total: number
   completed: number
