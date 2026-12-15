@@ -645,7 +645,12 @@ onMounted(() => {
             <el-select v-model="ollamaNumCtx" :empty-values="[]" :value-on-clear="null">
               <el-option label="继承服务默认" :value="null" />
               <el-option label="跟随服务器默认" :value="0" />
-              <el-option v-for="size in [4096, 8192, 16384, 32768, 65536]" :key="size" :label="String(size)" :value="size" />
+              <el-option
+                v-for="size in [4096, 8192, 16384, 32768, 65536]"
+                :key="size"
+                :label="String(size)"
+                :value="size"
+              />
             </el-select>
           </el-form-item>
         </div>
