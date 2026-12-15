@@ -11,7 +11,50 @@ from apps.accounts.models import AIProviderName, AIThinkingMode
 from apps.common.models import TimeStampedModel
 
 
+class AIModelService(TimeStampedModel):
+    """Shared endpoint and credential for a group of independently tuned models."""
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    name = models.CharField(max_length=80)
+    provider = models.CharField(max_length=30, choices=AIProviderName.choices)
+    base_url = models.URLField(max_length=500, blank=True)
+    api_key_ciphertext = models.TextField(blank=True)
+    api_key_last4 = models.CharField(max_length=4, blank=True)
+    name_prefix = models.CharField(max_length=60, blank=True)
+    is_active = models.BooleanField(default=True)
+    thinking_mode = models.CharField(max_length=10, choices=AIThinkingMode.choices, blank=True)
+    temperature = models.DecimalField(
+        max_digits=3, decimal_places=2, default=0, validators=(MinValueValidator(0), MaxValueValidator(2))
+    )
+    timeout_seconds = models.PositiveSmallIntegerField(
+        default=60, validators=(MinValueValidator(10), MaxValueValidator(300))
+    )
+    max_output_tokens = models.PositiveIntegerField(
+        default=1500, validators=(MinValueValidator(128), MaxValueValidator(32768))
+    )
+
+    class Meta:
+        ordering = ("name", "id")
+
+    def set_api_key(self, api_key: str) -> None:
+        from apps.accounts.crypto import encrypt_credential
+
+        normalized = api_key.strip()
+        self.api_key_ciphertext = encrypt_credential(normalized) if normalized else ""
+        self.api_key_last4 = normalized[-4:]
+
+    def get_api_key(self) -> str:
+        from apps.accounts.crypto import decrypt_credential
+
+        return decrypt_credential(self.api_key_ciphertext) if self.api_key_ciphertext else ""
+
+
 class AssistantModelProfile(TimeStampedModel):
+    service = models.ForeignKey(
+        AIModelService, on_delete=models.SET_NULL, null=True, blank=True, related_name="profiles"
+    )
+    automatic_name = models.BooleanField(default=False)
+
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
         on_delete=models.CASCADE,
@@ -57,6 +100,10 @@ class AssistantModelProfile(TimeStampedModel):
         from apps.accounts.crypto import decrypt_credential
 
         return decrypt_credential(self.api_key_ciphertext)
+
+    @property
+    def available(self) -> bool:
+        return self.is_active and (self.service_id is None or self.service.is_active)
 
     def __str__(self) -> str:
         return f"{self.user_id}/{self.name}/{self.model}"
