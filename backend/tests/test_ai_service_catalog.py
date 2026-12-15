@@ -44,9 +44,7 @@ def test_service_import_and_rename_preserve_model_ids(api_client: APIClient) -> 
         assert first["name"] == "5090 - model-a"
         assert first["timeout_seconds"] == 120
         assert first["service_id"] == service_id
-        again = api_client.post(
-            f"{BASE}{service_id}/import-models/", {"models": ["model-a"]}, format="json"
-        )
+        again = api_client.post(f"{BASE}{service_id}/import-models/", {"models": ["model-a"]}, format="json")
         assert again.data["created"] == []
         assert again.data["skipped"] == ["model-a"]
         edit = api_client.patch(
@@ -70,9 +68,10 @@ def test_service_import_and_rename_preserve_model_ids(api_client: APIClient) -> 
         assert a.get_api_key() == b.get_api_key() == "replacement-key"
         assert a.base_url == b.base_url == "https://example.org/v1"
         assert [row.pk for row in candidates()] == [a.pk, b.pk]
-        assert api_client.patch(
-            f"/api/v1/assistant/models/{a.pk}/", {"api_key": "different"}, format="json"
-        ).status_code == 400
+        assert (
+            api_client.patch(f"/api/v1/assistant/models/{a.pk}/", {"api_key": "different"}, format="json").status_code
+            == 400
+        )
         assert api_client.delete(f"{BASE}{service_id}/").status_code == 409
         assert api_client.patch(f"{BASE}{service_id}/", {"is_active": False}, format="json").status_code == 200
         assert not candidates()
