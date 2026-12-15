@@ -295,7 +295,12 @@ onMounted(load)
           <el-form-item v-if="form.provider === 'ollama'" label="默认上下文长度">
             <el-select v-model="form.ollama_num_ctx">
               <el-option label="跟随服务器默认" :value="0" />
-              <el-option v-for="size in [4096, 8192, 16384, 32768, 65536]" :key="size" :label="String(size)" :value="size" />
+              <el-option
+                v-for="size in [4096, 8192, 16384, 32768, 65536]"
+                :key="size"
+                :label="String(size)"
+                :value="size"
+              />
             </el-select>
           </el-form-item>
           <el-form-item label="启用服务"><el-switch v-model="form.is_active" /></el-form-item>
