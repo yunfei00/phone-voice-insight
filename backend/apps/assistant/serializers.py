@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001
 from __future__ import annotations
 
 from typing import Any
@@ -7,7 +8,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from apps.accounts.models import AIProviderName
-from apps.assistant.models import AssistantConversation, AssistantMessage, AssistantModelProfile
+from apps.assistant.models import AIModelService, AssistantConversation, AssistantMessage, AssistantModelProfile
 from apps.assistant.security import validate_ai_endpoint
 from apps.assistant.service_catalog import automatic_display_name, sync_connection
 
@@ -63,7 +64,11 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
         )
         service = instance.service if instance and instance.service_id else None
         if service is not None:
-            if provider != service.provider or base_url.rstrip("/") != service.base_url.rstrip("/") or attrs.get("api_key"):
+            if (
+                provider != service.provider
+                or base_url.rstrip("/") != service.base_url.rstrip("/")
+                or attrs.get("api_key")
+            ):
                 raise serializers.ValidationError({"base_url": "共享连接配置请在模型服务中修改。"})
             if service.profiles.exclude(pk=instance.pk).filter(model=model).exists() and model != instance.model:
                 raise serializers.ValidationError({"model": "此服务已存在该模型。"})
@@ -86,9 +91,12 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
         if service is not None:
             if attrs.get("automatic_name", instance.automatic_name):
                 attrs["name"] = automatic_display_name(service, model, exclude_id=instance.pk)
-            elif "name" in attrs and AssistantModelProfile.objects.filter(
-                user_id=instance.user_id, name=attrs["name"]
-            ).exclude(pk=instance.pk).exists():
+            elif (
+                "name" in attrs
+                and AssistantModelProfile.objects.filter(user_id=instance.user_id, name=attrs["name"])
+                .exclude(pk=instance.pk)
+                .exists()
+            ):
                 raise serializers.ValidationError({"name": "显示名称已存在。"})
         return attrs
 
@@ -105,8 +113,6 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
     def update(self, instance: AssistantModelProfile, validated_data: dict[str, Any]) -> AssistantModelProfile:
         api_key = validated_data.pop("api_key", "")
         if instance.service_id:
-            from apps.assistant.models import AIModelService
-
             service = AIModelService.objects.select_for_update().get(pk=instance.service_id)
             validated_data.update(sync_connection(service))
         for name, value in validated_data.items():
