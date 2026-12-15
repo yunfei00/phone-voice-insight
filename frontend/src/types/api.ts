@@ -753,6 +753,12 @@ export interface StructuredModelPoolStatus extends StructuredModelPoolConfig {
   status: 'DISABLED' | 'COOLDOWN' | 'RUNNING' | 'AVAILABLE' | 'UNKNOWN'
   running: number
   processed_count?: number
+  average_latency_ms?: number | null
+  ollama_loaded?: boolean | null
+  ollama_gpu_percent?: number | null
+  ollama_expires_at?: string | null
+  last_error_detail?: string
+  ollama_keep_alive?: OllamaKeepAlive
   successful_attempts?: number
   failed_attempts?: number
   last_error: string
@@ -942,7 +948,11 @@ export interface OperationsStatus {
 
 export type AssistantProvider = 'openai_compatible' | 'ollama' | 'fake'
 
+export type OllamaKeepAlive = 'default' | '10m' | '30m' | '1h' | '-1' | '0'
+
 export interface AIModelServicePayload {
+  ollama_keep_alive?: OllamaKeepAlive
+  ollama_num_ctx?: number
   name: string
   provider: AssistantProvider
   base_url: string
@@ -964,6 +974,10 @@ export interface AIModelService extends Omit<AIModelServicePayload, 'temperature
 
 export interface AssistantModelProfile {
   id: number
+  ollama_keep_alive?: OllamaKeepAlive | ''
+  ollama_num_ctx?: number | null
+  effective_ollama_keep_alive?: OllamaKeepAlive
+  effective_ollama_num_ctx?: number
   service_id?: number | null
   service_active?: boolean
   automatic_name?: boolean
@@ -984,6 +998,8 @@ export interface AssistantModelProfile {
 
 export interface AssistantModelProfilePayload {
   name: string
+  ollama_keep_alive?: OllamaKeepAlive | ''
+  ollama_num_ctx?: number | null
   automatic_name?: boolean
   provider: AssistantProvider
   base_url: string
