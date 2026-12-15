@@ -761,6 +761,7 @@ export interface StructuredModelPoolStatus extends StructuredModelPoolConfig {
   ollama_keep_alive?: OllamaKeepAlive
   successful_attempts?: number
   failed_attempts?: number
+  success_rate?: number | null
   last_error: string
   cooldown_until: string | null
   last_success_at: string | null
