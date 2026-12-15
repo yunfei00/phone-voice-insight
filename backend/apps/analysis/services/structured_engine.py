@@ -125,11 +125,26 @@ def _approved_example_prompt(review: ReviewRecord) -> str:
 
 
 def _provider_input(review: ReviewRecord) -> ReviewAnalysisInput:
+    # Only include context from the same source and product. The evidence
+    # validator still requires exact spans in the record being analyzed.
+    parent = None
+    thread = None
+    siblings = ReviewRecord.objects.filter(source_id=review.source_id, product_id=review.product_id)
+    if review.parent_external_id:
+        parent = siblings.filter(external_id=review.parent_external_id).first()
+    thread_id = str((review.raw_data or {}).get("thread_id") or "")
+    if thread_id.isdecimal() and review.record_type != "THREAD":
+        thread = siblings.filter(external_id=f"thread:{thread_id}", record_type="THREAD").first()
     return ReviewAnalysisInput(
         review_id=str(review.id),
         product_model=review.product.name,
         content=review.content,
         title=review.title or None,
+        thread_review_id=str(thread.pk) if thread else "",
+        thread_title=thread.title if thread else "",
+        thread_content=thread.content[:2000] if thread else "",
+        parent_review_id=str(parent.pk) if parent else "",
+        parent_content=parent.content[:1500] if parent else "",
         source=review.source.code,
         record_type=review.record_type,
         author_role=review.author_role,
