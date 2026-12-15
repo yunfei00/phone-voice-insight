@@ -169,10 +169,8 @@ def claim_item(batch_id: int, coordinator: str, member_id: int) -> tuple[int, st
     )
     for candidate in candidates[:100]:
         # Do not repeatedly send a bad-format item to the same model while alternatives exist.
-        alternatives = (
-            StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True)
-            .exclude(pk__in=candidate.attempted_members)
-            .filter(Q(cooldown_until__isnull=True) | Q(cooldown_until__lte=now))
+        alternatives = StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True).exclude(
+            pk__in=candidate.attempted_members
         )
         if member_id in candidate.attempted_members and alternatives.exists():
             continue
