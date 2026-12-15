@@ -119,6 +119,8 @@ class AssistantProviderClient:
                             latency_ms=round((time.perf_counter() - started) * 1000),
                         ),
                     )
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise AIProviderError("ASSISTANT_CONNECTION_FAILED", "模型服务连接失败。", retriable=True) from exc
         except httpx.TimeoutException as exc:
             raise AIProviderError("ASSISTANT_TIMEOUT", "模型响应超时，请稍后重试。", retriable=True) from exc
         except httpx.HTTPError as exc:
@@ -153,6 +155,8 @@ class AssistantProviderClient:
                 follow_redirects=False,
                 trust_env=False,
             )
+        except (httpx.ConnectError, httpx.ConnectTimeout) as exc:
+            raise AIProviderError("ASSISTANT_CONNECTION_FAILED", "模型服务连接失败。", retriable=True) from exc
         except httpx.TimeoutException as exc:
             raise AIProviderError("ASSISTANT_TIMEOUT", "模型响应超时，请稍后重试。", retriable=True) from exc
         except httpx.HTTPError as exc:
