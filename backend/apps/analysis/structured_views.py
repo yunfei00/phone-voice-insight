@@ -30,7 +30,13 @@ from apps.analysis.models import (
     StructuredManualDisposition,
     StructuredRunStatus,
 )
-from apps.analysis.services.model_pool import member_status_rows, pool_configured, prepare_pool_batch
+from apps.analysis.services.model_pool import (
+    member_status_rows,
+    pool_configured,
+    prepare_pool_batch,
+    reset_model_statistics,
+    statistics_reset_at,
+)
 from apps.analysis.services.raw_workbench import enqueue_raw_batches, raw_progress
 from apps.analysis.structured_serializers import (
     AnalysisRunSerializer,
@@ -431,8 +437,19 @@ class StructuredBatchViewSet(ViewSet):
         )
 
     @action(detail=False, methods=("get",), url_path="model-pool")
-    def model_pool(self, _request: Request) -> Response:
-        return Response({"models": member_status_rows()})
+    def model_pool(self, request: Request) -> Response:
+        reset_at = statistics_reset_at()
+        historical = request.query_params.get("scope") == "history"
+        return Response(
+            {
+                "models": member_status_rows(since=None if historical else reset_at),
+                "reset_at": reset_at,
+            }
+        )
+
+    @action(detail=False, methods=("post",), url_path="reset-model-statistics")
+    def reset_statistics(self, _request: Request) -> Response:
+        return Response({"reset_at": reset_model_statistics()})
 
     @staticmethod
     def _raw_scope(values: Any) -> tuple[int | None, int | None]:
