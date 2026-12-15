@@ -104,7 +104,7 @@ class DashboardMetricEvidenceView(APIView):
                 if metric == "raw_feedback":
                     qs = filtered_reviews(params)
                 elif metric == "valid_feedback":
-                    qs = filtered_reviews(params).filter(pk__in=valid_qualities(params).values("review_id"))
+                    qs = valid_feedback_reviews(params)
                 elif metric == "ai_analyzed":
                     qs = analyzed_reviews(params)
                 else:
