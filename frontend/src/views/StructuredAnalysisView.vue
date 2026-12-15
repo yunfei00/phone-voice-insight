@@ -6,6 +6,8 @@ import { useRouter } from 'vue-router'
 
 import {
   getRawAnalysisProgress,
+  getPagePreference,
+  savePagePreference,
   startRawAnalysis,
   getProducts,
   getStructuredAggregates,
@@ -59,6 +61,7 @@ const taxonomy = ref<TaxonomyDefinition>()
 const products = ref<Product[]>([])
 const selectedProduct = ref<number>(0)
 const selectedBrand = ref<number>(0)
+let scopePreferenceWrites = Promise.resolve()
 const brands = computed(() =>
   [...new Map(products.value.map((product) => [product.brand.id, product.brand])).values()].sort(
     (a, b) => a.name.localeCompare(b.name, 'zh-CN'),
@@ -396,7 +399,47 @@ async function startAnalysis(): Promise<void> {
   }
 }
 
+function saveScopePreference(): void {
+  if (!scopeReady.value) return
+  const preference = {
+    brand_id: selectedBrand.value || null,
+    product_id: selectedProduct.value || null,
+  }
+  // Serialize rapid changes so an older response cannot overwrite the latest choice.
+  scopePreferenceWrites = scopePreferenceWrites
+    .then(() => savePagePreference('structured-analysis', preference))
+    .catch(() => {
+      ElMessage.warning('分析范围保存失败，下次可能无法恢复本次选择。')
+    })
+}
+
+async function restoreScopePreference(): Promise<void> {
+  try {
+    const saved = await getPagePreference('structured-analysis')
+    const brandId = saved.brand_id
+    const productId = saved.product_id
+    if (typeof brandId === 'number' && brands.value.some((brand) => brand.id === brandId)) {
+      selectedBrand.value = brandId
+    }
+    if (
+      typeof productId === 'number' &&
+      matchingProducts.value.some((product) => product.id === productId)
+    ) {
+      selectedProduct.value = productId
+    }
+    if (
+      (brandId != null && brandId !== selectedBrand.value) ||
+      (productId != null && productId !== selectedProduct.value)
+    ) {
+      ElMessage.warning('上次选择的品牌或手机已不存在，已恢复到可用范围，请确认后开始分析。')
+    }
+  } catch {
+    ElMessage.warning('未能读取上次分析范围，请确认本次选择。')
+  }
+}
+
 async function changeProduct(): Promise<void> {
+  saveScopePreference()
   page.value = 1
   batchPage.value = 1
   lastProgressActive = false
@@ -439,12 +482,15 @@ onMounted(async () => {
       pageNumber += 1
     }
     products.value = all
+    await restoreScopePreference()
+    if (disposed) return
     scopeReady.value = true
   } catch {
     ElMessage.warning('产品列表加载失败')
   }
+  if (disposed) return
   await load()
-  startRefreshTimers()
+  if (!disposed) startRefreshTimers()
 })
 onUnmounted(() => {
   disposed = true
