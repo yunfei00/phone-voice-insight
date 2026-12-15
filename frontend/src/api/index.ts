@@ -534,6 +534,7 @@ export interface RawAnalysisProgress {
   active_batch_count: number
   running: number
   queued: number
+  unassigned_count: number
 }
 
 export const getRawAnalysisProgress = async (
