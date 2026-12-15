@@ -1,10 +1,13 @@
 from __future__ import annotations
 
+import socket
 from unittest.mock import patch
 
+import httpx
 import pytest
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
+from django.test import override_settings
 from rest_framework.test import APIClient
 
 from apps.assistant.model_pool import candidates, save_pool
@@ -98,3 +101,49 @@ def test_service_failure_skips_siblings_but_not_other_services() -> None:
         assert [row.pk for row in candidates()] == [c.pk]
     finally:
         cache.delete(f"ai:service:cooldown:{service.pk}")
+
+
+@pytest.mark.django_db
+@override_settings(ASSISTANT_AI_PRIVATE_HOST_ALLOWLIST=[])
+def test_ollama_service_save_reports_unapproved_lan_host(api_client: APIClient) -> None:
+    with patch.object(
+        socket, "getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.100", 11434))]
+    ):
+        response = api_client.post(
+            BASE,
+            {"name": "Local Ollama", "provider": "ollama", "base_url": "http://192.168.1.100:11434"},
+            format="json",
+        )
+    assert response.status_code == 400
+    assert "ASSISTANT_AI_PRIVATE_HOST_ALLOWLIST" in str(response.data["detail"]["base_url"])
+
+
+@pytest.mark.django_db
+@override_settings(ASSISTANT_AI_PRIVATE_HOST_ALLOWLIST=["192.168.1.100"])
+def test_ollama_save_without_model_and_discover_without_inference(api_client: APIClient) -> None:
+    with (
+        patch.object(
+            socket, "getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.100", 11434))]
+        ),
+        patch("httpx.post") as post,
+        patch("httpx.get") as get,
+    ):
+        response = api_client.post(
+            BASE,
+            {"name": "Local Ollama", "provider": "ollama", "base_url": "http://192.168.1.100:11434"},
+            format="json",
+        )
+        assert response.status_code == 201, response.data
+        assert response.data["model_count"] == 0
+        post.assert_not_called()
+        get.assert_not_called()
+        get.return_value = httpx.Response(
+            200,
+            json={"models": [{"name": "gemma4:31b"}]},
+            request=httpx.Request("GET", "http://192.168.1.100:11434/api/tags"),
+        )
+        result = api_client.get(f"{BASE}{response.data['id']}/available-models/")
+        assert result.status_code == 200
+        assert result.data["models"] == ["gemma4:31b"]
+        assert get.call_args.args[0] == "http://192.168.1.100:11434/api/tags"
+        post.assert_not_called()

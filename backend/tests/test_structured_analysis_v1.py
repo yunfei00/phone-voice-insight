@@ -646,3 +646,55 @@ def test_pool_pause_preserves_exact_items_and_prevents_claims(pool_batch):  # ty
     assert claim_item(batch.pk, "coordinator", first.pk) is None
     assert prepare_pool_batch(batch.pk, [])
     assert list(batch.pool_items.values_list("content_id", flat=True)) == original_ids
+
+
+@pytest.mark.django_db
+def test_reset_pool_statistics_keeps_history_and_excludes_inflight_runs(pool_batch, review, api_client):  # type: ignore[no-untyped-def]
+    batch, first, second = pool_batch
+    url = "/api/v1/structured-batches/model-pool/"
+    reset_url = "/api/v1/structured-batches/reset-model-statistics/"
+    claim = claim_item(batch.pk, "coordinator", first.pk)
+    assert claim is not None
+    failed = analyze_content(review.pk, TimeoutProvider(), batch_id=batch.pk, pool_claim=claim)
+    finish_item(claim, first.pk, failed)
+    history_count = AnalysisRun.objects.count()
+    other_claim = claim_item(batch.pk, "coordinator", second.pk)
+    assert other_claim is not None
+    old = AnalysisRun.objects.create(
+        content=review,
+        pool_profile=second.profile,
+        status=StructuredRunStatus.RUNNING,
+        provider="fake",
+        model="pool-b",
+        input_hash="old",
+        configuration_hash="old",
+        started_at=timezone.now() - timedelta(seconds=1),
+        is_current=False,
+    )
+    response = api_client.post(reset_url, {}, format="json")
+    assert response.status_code == 200
+    reset_at = response.data["reset_at"]
+    rows = {row["model_id"]: row for row in api_client.get(url).data["models"]}
+    assert all(row["processed_count"] == row["failed_attempts"] == 0 for row in rows.values())
+    assert rows[first.profile_id]["success_rate"] is None
+    assert rows[second.profile_id]["running"] == 1
+    assert AnalysisRun.objects.count() == history_count + 1
+    assert batch.pool_items.get().lease_token == other_claim[1]
+    old.status = StructuredRunStatus.SUCCEEDED
+    old.completed_at = timezone.now()
+    old.save(update_fields=("status", "completed_at"))
+    # A new execution begun after reset contributes to the fresh window.
+    new = analyze_content(review.pk, StructuredProvider(), batch_id=batch.pk, pool_claim=other_claim)
+    finish_item(other_claim, second.pk, new)
+    response = api_client.get(url)
+    assert response.data["reset_at"] == reset_at
+    rows = {row["model_id"]: row for row in response.data["models"]}
+    assert rows[first.profile_id]["failed_attempts"] == 0
+    assert rows[second.profile_id]["processed_count"] == 1
+    assert rows[second.profile_id]["successful_attempts"] == 1
+    assert rows[second.profile_id]["success_rate"] == 100.0
+    historical = {row["model_id"]: row for row in api_client.get(url, {"scope": "history"}).data["models"]}
+    assert historical[first.profile_id]["failed_attempts"] == 1
+    assert historical[second.profile_id]["successful_attempts"] == 2
+    assert AnalysisRun.objects.filter(pk=old.pk).exists()
+    assert refresh_batch(batch.pk, "coordinator") == AnalysisBatchStatus.SUCCESS

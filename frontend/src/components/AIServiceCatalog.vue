@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, reactive, ref } from 'vue'
+import axios from 'axios'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   deleteAIModelService,
@@ -17,6 +18,7 @@ const selectedId = ref<number>()
 const search = ref('')
 const modelSearch = ref('')
 const saving = ref(false)
+const saveError = ref('')
 const loading = ref(false)
 const discovery = ref(false)
 const importing = ref(false)
@@ -65,6 +67,7 @@ const form = reactive<AIModelServicePayload>({
 })
 
 function choose(service?: AIModelService): void {
+  saveError.value = ''
   selectedId.value = service?.id
   modelSearch.value = ''
   Object.assign(
@@ -113,14 +116,48 @@ async function load(): Promise<void> {
   }
 }
 
+function serviceError(error: unknown, fallback: string): string {
+  if (!axios.isAxiosError(error)) return error instanceof Error ? error.message : fallback
+  const response = error.response?.data
+  const data = response?.detail && typeof response.detail === 'object' ? response.detail : response
+  const labels: Record<string, string> = {
+    base_url: 'API 地址',
+    name: '服务名称',
+    provider: '接口类型',
+    api_key: 'API Key',
+    ollama_keep_alive: '驻留策略',
+    ollama_num_ctx: '上下文长度',
+    temperature: 'Temperature',
+    timeout_seconds: '请求超时',
+    max_output_tokens: '输出 Tokens',
+    thinking_mode: '思考模式',
+    detail: '',
+    non_field_errors: '',
+  }
+  if (data && typeof data === 'object') {
+    const messages = Object.entries(labels).flatMap(([field, label]) => {
+      const value: unknown = data[field]
+      const errors = Array.isArray(value) ? value : [value]
+      return errors
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => (label ? label + '：' + item : item))
+    })
+    if (messages.length) return messages.join('；')
+  }
+  return error.response?.status
+    ? fallback + '（HTTP ' + error.response.status + '）'
+    : fallback + '，请检查网络连接'
+}
+
 async function save(): Promise<void> {
+  saveError.value = ''
   if (!form.name.trim() || !form.base_url.trim()) {
     ElMessage.warning('请输入服务名称及 API 地址')
     return
   }
   saving.value = true
   try {
-    const payload = { ...form }
+    const payload = { ...form, name: form.name.trim(), base_url: form.base_url.trim() }
     if (!payload.api_key) delete payload.api_key
     const result = await saveAIModelService(payload, selectedId.value)
     selectedId.value = result.id
@@ -128,7 +165,8 @@ async function save(): Promise<void> {
     emit('refresh')
     ElMessage.success('服务配置已保存')
   } catch (error) {
-    ElMessage.error(error instanceof Error ? error.message : '保存服务失败')
+    saveError.value = serviceError(error, '保存服务失败')
+    ElMessage.error(saveError.value)
   } finally {
     saving.value = false
   }
@@ -167,7 +205,7 @@ async function discover(): Promise<void> {
     available.value = await getAIServiceModels(selectedId.value)
     ElMessage.success(`获取到 ${available.value.length} 个模型`)
   } catch (error) {
-    ElMessage.warning(error instanceof Error ? error.message : '获取失败，请手动输入')
+    ElMessage.warning(serviceError(error, '获取模型列表失败，请手动输入'))
   } finally {
     discovery.value = false
   }
@@ -255,6 +293,11 @@ onMounted(load)
           selectedService.is_active ? '启用' : '停用'
         }}</el-tag>
       </div>
+      <el-alert v-if="saveError" :title="saveError" type="error" :closable="false" show-icon />
+      <p v-if="form.provider === 'ollama'">
+        填写 Ollama 服务根地址，例如
+        http://192.168.1.100:11434。保存无需模型名称；保存后批量获取模型列表。内网地址须加入后端受信任白名单。
+      </p>
       <el-form label-position="top">
         <div class="service-grid">
           <el-form-item label="服务名称"

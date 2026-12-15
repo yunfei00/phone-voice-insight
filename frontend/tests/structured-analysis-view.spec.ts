@@ -25,6 +25,7 @@ vi.mock('@/api', () => ({
   getStructuredBatches: vi.fn(),
   getRawAnalysisProgress: vi.fn(),
   getStructuredModelPool: vi.fn(),
+  resetStructuredModelStatistics: vi.fn(),
   getStructuredQuality: vi.fn(),
   getProducts: vi.fn(),
   getPagePreference: vi.fn(),
@@ -116,7 +117,7 @@ describe('StructuredAnalysisView', () => {
     vi.clearAllMocks()
     vi.mocked(getPagePreference).mockResolvedValue({})
     vi.mocked(savePagePreference).mockResolvedValue(undefined)
-    vi.mocked(getStructuredModelPool).mockResolvedValue({ models: [] })
+    vi.mocked(getStructuredModelPool).mockResolvedValue({ models: [], reset_at: null })
     vi.mocked(getTaxonomy).mockResolvedValue({
       taxonomy_version: '1.0.0',
       name: 'V1',
