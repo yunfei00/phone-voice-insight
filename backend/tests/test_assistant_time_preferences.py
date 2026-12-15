@@ -75,3 +75,19 @@ def test_calendar_ranges() -> None:
             {"start_date": "2026-10-01", "end_date": "2026-10-31"},
             {"start_date": "2026-11-01", "end_date": "2026-11-30"},
         ]
+
+
+def test_structured_analysis_preferences_are_persisted_per_user(api_client: APIClient) -> None:
+    path = "/api/v1/page-preferences/structured-analysis/"
+    saved = {"brand_id": 11, "product_id": 2}
+    assert api_client.put(path, saved, format="json").status_code == 200
+    assert api_client.get(path).json() == saved
+    assert api_client.put(path, {"brand_id": -1}, format="json").status_code == 400
+    assert api_client.get(path).json() == saved
+    other = get_user_model().objects.create_user(username="other-scope-user")
+    other_client = APIClient()
+    other_client.force_authenticate(user=other)
+    assert other_client.get(path).json() == {}
+    all_scope = {"brand_id": None, "product_id": None}
+    assert api_client.put(path, all_scope, format="json").status_code == 200
+    assert api_client.get(path).json() == all_scope
