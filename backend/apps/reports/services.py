@@ -19,8 +19,8 @@ from django.utils import timezone
 from apps.analysis.models import AnalysisRun, OpinionAspect, StructuredAnalysis, StructuredRunStatus
 from apps.products.models import Product
 from apps.reports.models import AggregateReport, ReportStatus, ReportType
-from apps.reviews.models import ReviewQuality, ReviewRecord
-from apps.reviews.services.final_corpus import final_corpus_reviews
+from apps.reviews.models import ReviewRecord
+from apps.reviews.services.final_corpus import published_feedback_reviews, report_feedback_reviews
 from apps.sources.models import DataSource
 
 SEVERITY_RANK = {"UNKNOWN": 0, "INFO": 1, "LOW": 2, "MEDIUM": 3, "HIGH": 4, "CRITICAL": 5}
@@ -98,17 +98,13 @@ def filtered_reviews(params: Mapping[str, Any]) -> QuerySet[ReviewRecord]:
     return queryset
 
 
-def valid_qualities(params: Mapping[str, Any]) -> QuerySet[ReviewQuality]:
-    return ReviewQuality.objects.filter(
-        review_id__in=filtered_reviews(params).values("id"),
-        eligible_for_ai=True,
-        is_official_content=False,
-    )
+def valid_feedback_records(params: Mapping[str, Any]) -> QuerySet[ReviewRecord]:
+    return filtered_reviews(params).filter(pk__in=report_feedback_reviews().values("pk"))
 
 
 def accepted_analyses(params: Mapping[str, Any]) -> QuerySet[StructuredAnalysis]:
     return StructuredAnalysis.objects.filter(
-        content_id__in=final_corpus_reviews().filter(pk__in=filtered_reviews(params).values("pk")).values("pk"),
+        content_id__in=published_feedback_reviews().filter(pk__in=filtered_reviews(params).values("pk")).values("pk"),
         run__is_current=True,
         run__status__in=(StructuredRunStatus.SUCCEEDED, StructuredRunStatus.REVIEW_REQUIRED),
         schema_valid=True,
@@ -296,7 +292,7 @@ def watchlist(params: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 def overview(params: Mapping[str, Any]) -> dict[str, Any]:
     reviews = filtered_reviews(params)
-    valid = valid_qualities(params)
+    valid = valid_feedback_records(params)
     analyses = accepted_analyses(params)
     aspects = issue_aspects(params)
     latest = reviews.aggregate(value=Max("collected_at"))["value"]
@@ -304,7 +300,7 @@ def overview(params: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "filters": {"start_date": start_day, "end_date": end_day},
         "raw_feedback": reviews.count(),
-        "valid_feedback": valid.values("review_id").distinct().count(),
+        "valid_feedback": valid.count(),
         "ai_analyzed": analyses.values("content_id").distinct().count(),
         "explicit_issue_feedback": aspects.values("analysis__content_id").distinct().count(),
         "watch_issue_count": len(watchlist(params)),
@@ -316,10 +312,10 @@ def overview(params: Mapping[str, Any]) -> dict[str, Any]:
 
 def trends(params: Mapping[str, Any]) -> list[dict[str, Any]]:
     valid = (
-        valid_qualities(params)
-        .annotate(day=TruncDate(Coalesce("review__published_at", "review__collected_at")))
+        valid_feedback_records(params)
+        .annotate(day=TruncDate(Coalesce("published_at", "collected_at")))
         .values("day")
-        .annotate(count=Count("review_id", distinct=True))
+        .annotate(count=Count("id", distinct=True))
     )
     issues = (
         issue_aspects(params)
@@ -381,11 +377,11 @@ def product_summaries(params: Mapping[str, Any]) -> list[dict[str, Any]]:
         .annotate(latest_data_at=Max("collected_at"))
     }
     valid_counts = {
-        row["review__product_id"]: row["count"]
-        for row in valid_qualities(params)
-        .filter(review__product_id__in=product_ids)
-        .values("review__product_id")
-        .annotate(count=Count("review_id", distinct=True))
+        row["product_id"]: row["count"]
+        for row in valid_feedback_records(params)
+        .filter(product_id__in=product_ids)
+        .values("product_id")
+        .annotate(count=Count("id", distinct=True))
     }
     analyzed_counts = {
         row["content__product_id"]: row["count"]
