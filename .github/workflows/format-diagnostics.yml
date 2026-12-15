@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: eac41b9be00d22cf2ee46afa37096ca64505c215
+          ref: c509e9efbc19d58f1671db1fc5a264d89baaa780
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -22,8 +22,8 @@ jobs:
       - run: npm ci
       - name: Generate formatter patch
         run: |
-          npx --no-install prettier --write src/api/index.ts src/views/StructuredAnalysisView.vue tests/structured-analysis-view.spec.ts
-          npx --no-install prettier --write src/views/StructuredAnalysisView.vue
+          npx --no-install prettier --write src/api/index.ts
+          npx --no-install prettier --write src/api/index.ts
           git -c core.quotepath=false diff --no-color
       - run: npm run lint
       - run: npm run typecheck
@@ -37,7 +37,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: eac41b9be00d22cf2ee46afa37096ca64505c215
+          ref: c509e9efbc19d58f1671db1fc5a264d89baaa780
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.11.2"
