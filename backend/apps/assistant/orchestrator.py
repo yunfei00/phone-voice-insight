@@ -574,6 +574,8 @@ def settings_from_profile(profile: AssistantModelProfile) -> AssistantProviderSe
         timeout_seconds=min(profile.timeout_seconds, django_settings.ASSISTANT_MAX_EXECUTION_SECONDS),
         temperature=float(profile.temperature),
         max_output_tokens=profile.max_output_tokens,
+        ollama_keep_alive=profile.effective_ollama_keep_alive,
+        ollama_num_ctx=profile.effective_ollama_num_ctx,
     )
     if settings.provider != "fake":
         validate_ai_endpoint(settings.base_url, provider=settings.provider)
