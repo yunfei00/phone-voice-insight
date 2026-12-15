@@ -106,10 +106,15 @@ def _finalize_completed_full(task: CollectionTask, *, accepted_by: int | None = 
     if not report["completion_verified"]:
         # Explicit administrator acknowledgement is distinct from automatic
         # transport-error tolerance: the failed rows are NOT claimed collected.
-        if accepted_by is None or not 0 < failures <= report["isolated_failure_limit"]:
+        if not 0 < failures <= report["isolated_failure_limit"]:
             return False
         if any(detail["attempts"] < 1 for detail in report["unresolved_thread_details"]):
             return False
+        if accepted_by is None:
+            raise SmartCollectionRejected(
+                "FINALIZE_CONFIRM_REQUIRED",
+                "列表已扫描完成; 请点击跳过异常帖子并完成, 无需再次重试。",
+            )
         report["completion_verified"] = True
         report["verification_outcome"] = "COMPLETED_WITH_EXCEPTIONS"
         report["accepted_unresolved_threads"] = failures
@@ -250,9 +255,7 @@ def _mark_submission_failed(task: CollectionTask, error: Exception) -> None:
 def start_smart_collection(
     source_target_id: int, *, accept_task_id: int | None = None, accepted_by: int | None = None
 ) -> SmartCollectionResult:
-    task, existing, recovered = _admit(
-        source_target_id, accept_task_id=accept_task_id, accepted_by=accepted_by
-    )
+    task, existing, recovered = _admit(source_target_id, accept_task_id=accept_task_id, accepted_by=accepted_by)
     if existing:
         return SmartCollectionResult(task=task, existing=True, recovered=False)
     from apps.collection.tasks import enqueue_collection_task
