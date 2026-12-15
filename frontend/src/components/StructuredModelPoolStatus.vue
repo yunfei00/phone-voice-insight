@@ -83,6 +83,6 @@ onUnmounted(() => {
       <el-table-column prop="last_error" label="最近异常" min-width="160" show-overflow-tooltip />
     </el-table>
     <p>已处理为该模型累计成功分析的去重记录数，失败次数含失败后重试的分析尝试。</p>
-    <p>历史记录仅统计可确认归属的模型；任务暂停或服务中断不计为模型分析失败。</p>
+    <p>历史记录仅统计可确认归属的模型；任务暂停或 Worker 中断不计为模型分析失败。</p>
   </el-card>
 </template>
