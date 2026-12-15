@@ -11,6 +11,7 @@ from django.conf import settings
 from django.contrib.auth.models import User as DjangoUser
 from django.core.cache import cache
 from django.db.models import Count, Max
+from django.shortcuts import get_object_or_404
 from django.http import StreamingHttpResponse
 from django.utils import timezone
 from rest_framework import serializers, status, viewsets
@@ -24,6 +25,7 @@ from apps.analysis.models import StructuredPoolMember
 from apps.analysis.services.model_pool import member_status_rows
 from apps.assistant.model_pool import pool_status, save_pool
 from apps.assistant.models import (
+    AIModelService,
     AssistantConversation,
     AssistantMessage,
     AssistantModelProfile,
@@ -44,6 +46,7 @@ from apps.assistant.serializers import (
     AssistantMessageSerializer,
     AssistantModelProfileSerializer,
 )
+from apps.assistant.service_catalog import AIModelServiceSerializer, BatchImportSerializer, import_models
 from apps.assistant.tasks import run_rag_backfill
 from apps.assistant.throttles import AssistantChatThrottle
 from apps.reviews.models import RecordType, ReviewRecord
@@ -78,6 +81,66 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
                 .first(),
             }
         )
+
+    @action(detail=False, methods=("get", "post"), url_path="services")
+    def services(self, request: Request) -> Response:
+        if request.method == "GET":
+            return Response(AIModelServiceSerializer(AIModelService.objects.all(), many=True).data)
+        serializer = AIModelServiceSerializer(data=request.data, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data, status=status.HTTP_201_CREATED)
+
+    @action(detail=False, methods=("patch", "delete"), url_path=r"services/(?P<service_id>\d+)")
+    def service_detail(self, request: Request, service_id: str) -> Response:
+        service = get_object_or_404(AIModelService, pk=service_id)
+        if request.method == "DELETE":
+            if service.profiles.exists():
+                return Response({"detail": "请先移除该服务下的模型。"}, status=status.HTTP_409_CONFLICT)
+            service.delete()
+            return Response(status=status.HTTP_204_NO_CONTENT)
+        serializer = AIModelServiceSerializer(service, data=request.data, partial=True, context={"request": request})
+        serializer.is_valid(raise_exception=True)
+        serializer.save()
+        return Response(serializer.data)
+
+    @action(detail=False, methods=("post",), url_path=r"services/(?P<service_id>\d+)/import-models")
+    def service_import(self, request: Request, service_id: str) -> Response:
+        service = get_object_or_404(AIModelService, pk=service_id)
+        serializer = BatchImportSerializer(data=request.data)
+        serializer.is_valid(raise_exception=True)
+        created, skipped = import_models(service.pk, serializer.validated_data["models"])
+        return Response(
+            {"created": self.get_serializer(created, many=True).data, "skipped": skipped},
+            status=status.HTTP_201_CREATED,
+        )
+
+    @action(detail=False, methods=("get",), url_path=r"services/(?P<service_id>\d+)/available-models")
+    def service_available_models(self, request: Request, service_id: str) -> Response:  # noqa: ARG002
+        service = get_object_or_404(AIModelService, pk=service_id)
+        if service.provider not in {"ollama", "openai_compatible"}:
+            return Response({"detail": "当前服务类型不支持自动获取列表。"}, status=400)
+        try:
+            base_url = validate_ai_endpoint(service.base_url, provider=service.provider)
+            if service.provider == "ollama":
+                root = base_url[:-3] if base_url.endswith("/v1") else base_url
+                endpoint = f"{root}/api/tags"
+                headers: dict[str, str] = {}
+                list_key, name_key = "models", "name"
+            else:
+                endpoint = f"{base_url}/models" if base_url.endswith("/v1") else f"{base_url}/v1/models"
+                headers = {"Authorization": f"Bearer {service.get_api_key()}"}
+                list_key, name_key = "data", "id"
+            response = httpx.get(endpoint, headers=headers, timeout=10, follow_redirects=False, trust_env=False)
+            response.raise_for_status()
+            payload = response.json()
+            models = sorted({
+                item[name_key] for item in payload.get(list_key, [])
+                if isinstance(item, dict) and isinstance(item.get(name_key), str) and item[name_key]
+            })
+        except (httpx.HTTPError, ValueError, TypeError, KeyError, AttributeError):
+            return Response({"detail": "获取列表失败，可手动输入模型名称。"}, status=502)
+        return Response({"models": models})
 
     @action(detail=True, methods=("post",), url_path="duplicate")
     def duplicate(self, request: Request, pk: str | None = None) -> Response:  # noqa: ARG002
