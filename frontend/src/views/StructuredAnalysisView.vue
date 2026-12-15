@@ -422,7 +422,7 @@ function stopRefreshTimers(): void {
   aggregateTimer = undefined
 }
 
-defineExpose({ changeProduct, selectedProduct })
+defineExpose({ changeProduct, selectedProduct, changeBrand, selectedBrand, startAnalysis })
 
 onMounted(async () => {
   try {
@@ -488,6 +488,7 @@ onUnmounted(() => {
         <el-progress :percentage="corpusProgress.total ? Math.round(corpusProgress.ai_completed / corpusProgress.total * 100) : 100" />
         <p v-if="corpusProgress.active">已有分析任务 · 当前范围 {{ corpusProgress.running }} 条处理中、{{ corpusProgress.queued }} 条排队。可在任务中心暂停或查看详情。</p>
         <p v-else-if="corpusProgress.remaining === 0">当前范围已全部完成。</p>
+        <p v-if="corpusProgress.unassigned_count">另有 {{ corpusProgress.unassigned_count }} 条待确认机型的暂存记录，尚未进入正式原始数据表。</p>
         <p v-if="corpusProgress.failed_pending">其中 {{ corpusProgress.failed_pending }} 条曾分析失败，仍计入待分析，下次开始时会重试。</p>
       </template>
     </el-card>
@@ -499,10 +500,10 @@ onUnmounted(() => {
     </el-alert>
     <div v-loading="qualityLoading" class="metric-grid">
       <el-card shadow="never"
-        ><span>AI 已分析量</span><strong>{{ quality?.total_runs || 0 }}</strong></el-card
+        ><span>AI 已分析量</span><strong>{{ corpusProgress?.ai_completed || 0 }}</strong></el-card
       >
       <el-card shadow="never"
-        ><span>有效分析量</span><strong>{{ quality?.successful_runs || 0 }}</strong></el-card
+        ><span>成功分析量</span><strong>{{ quality?.successful_runs || 0 }}</strong></el-card
       >
       <el-card shadow="never"
         ><span>Schema 合法率</span
