@@ -50,7 +50,7 @@ def safe_server_detail(response: httpx.Response) -> str:
     try:
         body = response.json()
         message = str(body.get("error", "")) if isinstance(body, dict) else ""
-    except ValueError:
+    except (ValueError, httpx.ResponseNotRead):
         message = ""
     lower = message.lower()
     for needles, label in (
@@ -141,7 +141,7 @@ class OllamaProvider(OpenAICompatibleProvider):
                     num_ctx=self.num_ctx,
                     structured=True,
                 ),
-                timeout=httpx.Timeout(self.timeout_seconds, connect=10.0),
+                timeout=httpx.Timeout(self.timeout_seconds, connect=min(10.0, self.timeout_seconds)),
                 follow_redirects=False,
                 trust_env=False,
             )
