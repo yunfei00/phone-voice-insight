@@ -941,7 +941,11 @@ export interface StructuredModelPoolResponse {
 export const getStructuredModelPool = async (
   scope: 'current' | 'history' = 'current',
 ): Promise<StructuredModelPoolResponse> =>
-  (await apiClient.get<StructuredModelPoolResponse>('/structured-batches/model-pool/', { params: { scope } })).data
+  (
+    await apiClient.get<StructuredModelPoolResponse>('/structured-batches/model-pool/', {
+      params: { scope },
+    })
+  ).data
 
 export const resetStructuredModelStatistics = async (): Promise<{ reset_at: string }> =>
   (await apiClient.post<{ reset_at: string }>('/structured-batches/reset-model-statistics/')).data
@@ -954,16 +958,28 @@ export const saveAIModelService = async (
   id?: number,
 ): Promise<AIModelService> =>
   id
-    ? (await apiClient.patch<AIModelService>(`/assistant/models/services/${id}/`, payload, { skipGlobalError: true })).data
-    : (await apiClient.post<AIModelService>('/assistant/models/services/', payload, { skipGlobalError: true })).data
+    ? (
+        await apiClient.patch<AIModelService>(`/assistant/models/services/${id}/`, payload, {
+          skipGlobalError: true,
+        })
+      ).data
+    : (
+        await apiClient.post<AIModelService>('/assistant/models/services/', payload, {
+          skipGlobalError: true,
+        })
+      ).data
 
 export const deleteAIModelService = async (id: number): Promise<void> => {
   await apiClient.delete(`/assistant/models/services/${id}/`)
 }
 
 export const getAIServiceModels = async (id: number): Promise<string[]> =>
-  (await apiClient.get<{ models: string[] }>(`/assistant/models/services/${id}/available-models/`, { skipGlobalError: true }))
-    .data.models
+  (
+    await apiClient.get<{ models: string[] }>(
+      `/assistant/models/services/${id}/available-models/`,
+      { skipGlobalError: true },
+    )
+  ).data.models
 
 export const importAIServiceModels = async (
   id: number,
