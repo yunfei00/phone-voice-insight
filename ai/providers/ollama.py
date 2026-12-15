@@ -66,7 +66,9 @@ def safe_server_detail(response: httpx.Response) -> str:
     ):
         if any(needle in lower for needle in needles):
             return f"HTTP {response.status_code}: {label}"
-    return f"HTTP {response.status_code}: server error" if response.status_code >= 500 else f"HTTP {response.status_code}"
+    return (
+        f"HTTP {response.status_code}: server error" if response.status_code >= 500 else f"HTTP {response.status_code}"
+    )
 
 
 def check_native_status(response: httpx.Response) -> None:
@@ -74,9 +76,12 @@ def check_native_status(response: httpx.Response) -> None:
         return
     status = response.status_code
     code = (
-        "AI_RATE_LIMITED" if status == 429
-        else "AI_AUTHENTICATION_FAILED" if status in (401, 403)
-        else "AI_PROVIDER_5XX" if status >= 500
+        "AI_RATE_LIMITED"
+        if status == 429
+        else "AI_AUTHENTICATION_FAILED"
+        if status in (401, 403)
+        else "AI_PROVIDER_5XX"
+        if status >= 500
         else "AI_PROVIDER_ERROR"
     )
     raise AIProviderError(
@@ -110,7 +115,9 @@ def native_to_completion(data: dict[str, Any]) -> dict[str, Any]:
         "usage": {
             "prompt_tokens": prompt_count,
             "completion_tokens": output_count,
-            "total_tokens": prompt_count + output_count if isinstance(prompt_count, int) and isinstance(output_count, int) else None,
+            "total_tokens": prompt_count + output_count
+            if isinstance(prompt_count, int) and isinstance(output_count, int)
+            else None,
         },
     }
 
@@ -158,4 +165,8 @@ class OllamaProvider(OpenAICompatibleProvider):
                 raise ValueError("Incomplete Ollama response")
         except ValueError as exc:
             raise AIProviderError("AI_RESPONSE_FORMAT_ERROR", "Ollama response is invalid") from exc
-        return native_to_completion(data), round((time.perf_counter() - started) * 1000), response.headers.get("x-request-id", "")
+        return (
+            native_to_completion(data),
+            round((time.perf_counter() - started) * 1000),
+            response.headers.get("x-request-id", ""),
+        )
