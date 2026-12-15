@@ -240,6 +240,7 @@ def _create_run(
             is_current=False,
             content=review,
             batch_id=batch_id,
+            pool_profile_id=item.member.profile_id if item and item.member else None,
             status=StructuredRunStatus.RUNNING,
             provider=provider.provider_name,
             model=provider.model,
