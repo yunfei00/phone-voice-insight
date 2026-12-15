@@ -21,6 +21,7 @@ import {
 import type {
   AIConfigurationPayload,
   AssistantModelList,
+  AssistantModelPoolConfig,
   AssistantModelProfile,
   StructuredModelPoolConfig,
 } from '@/types/api'
@@ -29,7 +30,21 @@ import { useAuthStore } from '@/stores/auth'
 const auth = useAuthStore()
 const assistantModels = ref<AssistantModelList>()
 const selectedProfileId = ref<number | null>(null)
-const assistantSelection = ref<number | null>(null)
+const assistantSelection = ref<number[]>([])
+const assistantOptions = reactive<Record<number, AssistantModelPoolConfig>>({})
+function syncAssistantOptions(ids: number[]): void {
+  for (const id of ids) {
+    assistantOptions[id] ??= { model_id: id, priority: (ids.indexOf(id) + 1) * 10 }
+  }
+}
+function assistantModelName(id: number): string {
+  return assistantModels.value?.results.find((item) => item.id === id)?.name || String(id)
+}
+function assistantCoolingDown(id: number): boolean {
+  return Boolean(
+    assistantModels.value?.assistant_models?.find((item) => item.model_id === id)?.cooling_down,
+  )
+}
 const structuredSelection = ref<number[]>([])
 const structuredOptions = reactive<Record<number, StructuredModelPoolConfig>>({})
 const totalPoolConcurrency = computed(() =>
@@ -182,12 +197,27 @@ async function choosePersonal(): Promise<void> {
 }
 
 async function assignAssistantModel(): Promise<void> {
-  if (assistantSelection.value === null) return
+  if (!assistantSelection.value.length) {
+    ElMessage.warning('至少选择一个智能助手模型')
+    return
+  }
+  syncAssistantOptions(assistantSelection.value)
+  if (
+    assistantSelection.value.some(
+      (id) =>
+        !Number.isInteger(assistantOptions[id].priority) ||
+        assistantOptions[id].priority < 1 ||
+        assistantOptions[id].priority > 1000,
+    )
+  ) {
+    ElMessage.warning('优先级必须为 1 至 1000 的整数')
+    return
+  }
   assigning.value = true
   try {
-    await selectAssistantModel(assistantSelection.value)
+    await selectAssistantModel(assistantSelection.value.map((id) => ({ ...assistantOptions[id] })))
     await loadAssistantModels()
-    ElMessage.success('智能助手模型已更新，客户下次提问即使用此模型')
+    ElMessage.success('智能助手模型池已更新，将按优先级自动故障切换')
   } catch (error) {
     ElMessage.error(error instanceof Error ? error.message : '分配模型失败')
   } finally {
@@ -320,7 +350,16 @@ async function saveAndTest(): Promise<void> {
 async function loadAssistantModels(): Promise<void> {
   if (auth.isAdmin) {
     assistantModels.value = await getAssistantModels()
-    assistantSelection.value = assistantModels.value.assistant_model_id
+    const assistantPool = assistantModels.value.assistant_models
+    assistantSelection.value = assistantPool
+      ? assistantPool.filter((item) => item.is_active).map((item) => item.model_id)
+      : assistantModels.value.assistant_model_id
+        ? [assistantModels.value.assistant_model_id]
+        : []
+    syncAssistantOptions(assistantSelection.value)
+    for (const item of assistantPool || []) {
+      assistantOptions[item.model_id] = { model_id: item.model_id, priority: item.priority }
+    }
     const selected = assistantModels.value.structured_models || []
     structuredSelection.value = selected.length
       ? selected.map((item) => item.model_id)
@@ -439,12 +478,16 @@ onMounted(() => {
             </label>
           </template>
         </div>
-        <h3>智能助手使用模型</h3>
+        <h3>智能助手模型池</h3>
         <div class="model-actions">
           <el-select
             v-model="assistantSelection"
-            placeholder="选择已保存的模型"
-            style="width: 300px"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="选择主模型和备用模型"
+            style="width: 100%"
+            @change="syncAssistantOptions"
           >
             <el-option
               v-for="item in assistantModels?.results.filter((profile) => profile.is_active)"
@@ -454,8 +497,27 @@ onMounted(() => {
             />
           </el-select>
           <el-button type="primary" :loading="assigning" @click="assignAssistantModel"
-            >设为智能助手模型</el-button
+            >保存助手模型池</el-button
           >
+        </div>
+        <p>
+          优先级数字越小越优先；相同优先级按选择顺序。失败模型暂时冷却 60 秒，后续自动恢复尝试。
+        </p>
+        <div v-for="id in assistantSelection" :key="id" class="pool-member-config">
+          <template v-if="assistantOptions[id]">
+            <strong>{{ assistantModelName(id) }}</strong>
+            <label>
+              优先级
+              <el-input-number
+                v-model="assistantOptions[id].priority"
+                :min="1"
+                :max="1000"
+                :precision="0"
+                size="small"
+              />
+            </label>
+            <el-tag v-if="assistantCoolingDown(id)" type="warning">暂时冷却</el-tag>
+          </template>
         </div>
       </section>
       <section class="panel settings-panel">

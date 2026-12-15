@@ -22,6 +22,7 @@ from rest_framework.response import Response
 from apps.accounts.permissions import IsAdministrator
 from apps.analysis.models import StructuredPoolMember
 from apps.analysis.services.model_pool import member_status_rows
+from apps.assistant.model_pool import pool_status, save_pool
 from apps.assistant.models import (
     AssistantConversation,
     AssistantMessage,
@@ -70,6 +71,7 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
             {
                 "results": self.get_serializer(profiles, many=True).data,
                 "assistant_model_id": selection.profile_id if selection else None,
+                "assistant_models": pool_status(),
                 "structured_models": member_status_rows(),
                 "structured_model_id": AssistantModelSelection.objects.filter(slot="structured")
                 .values_list("profile_id", flat=True)
@@ -92,14 +94,30 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
 
     @action(detail=False, methods=("post",), url_path="select-assistant")
     def select_assistant(self, request: Request) -> Response:
-        raw_id = request.data.get("model_id")
-        if not isinstance(raw_id, int) or isinstance(raw_id, bool):
-            return Response({"detail": "请选择已保存的模型。"}, status=status.HTTP_400_BAD_REQUEST)
-        profile = self.get_queryset().filter(pk=raw_id, is_active=True).first()
-        if profile is None:
+        raw = request.data.get("models")
+        if raw is None:
+            raw = [{"model_id": request.data.get("model_id"), "priority": 100}]
+        if not isinstance(raw, list) or not 1 <= len(raw) <= 32:
+            return Response({"detail": "请选择1至32个模型。"}, status=status.HTTP_400_BAD_REQUEST)
+        configs: dict[int, int] = {}
+        for item in raw:
+            if not isinstance(item, dict):
+                return Response({"detail": "模型配置无效。"}, status=status.HTTP_400_BAD_REQUEST)
+            model_id = item.get("model_id")
+            priority = item.get("priority", 100)
+            if (
+                type(model_id) is not int
+                or model_id <= 0
+                or model_id in configs
+                or type(priority) is not int
+                or not 1 <= priority <= 1000
+            ):
+                return Response({"detail": "模型重复或优先级无效。"}, status=status.HTTP_400_BAD_REQUEST)
+            configs[model_id] = priority
+        if self.get_queryset().filter(pk__in=configs, is_active=True).count() != len(configs):
             return Response({"detail": "模型不存在或已停用。"}, status=status.HTTP_400_BAD_REQUEST)
-        AssistantModelSelection.objects.update_or_create(slot="assistant", defaults={"profile": profile})
-        return Response({"assistant_model_id": profile.pk})
+        first_id = save_pool(configs)
+        return Response({"assistant_model_id": first_id, "assistant_models": pool_status()})
 
     @action(detail=False, methods=("post",), url_path="select-structured")
     def select_structured(self, request: Request) -> Response:

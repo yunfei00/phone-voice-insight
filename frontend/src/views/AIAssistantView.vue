@@ -190,7 +190,11 @@ async function send() {
         content,
       },
       (event) => {
-        if (event.type === 'status') currentStage.value = event.label || ''
+        if (event.type === 'status') {
+          currentStage.value = event.label || ''
+          if (event.model) answer.model_name_snapshot = event.model
+        }
+        if (event.type === 'reset') answer.content = ''
         if (event.type === 'delta') answer.content += event.content || ''
         if (event.type === 'tool') {
           if (event.evidence) answer.evidence = event.evidence
@@ -205,6 +209,7 @@ async function send() {
         if (event.type === 'cancelled') answer.status = 'CANCELLED'
         if (event.type === 'done') {
           answer.status = 'COMPLETED'
+          if (event.model) answer.model_name_snapshot = event.model
           currentStage.value = ''
         }
         void scrollToBottom()

@@ -75,7 +75,11 @@ class AssistantProviderClient:
         ]
         request = self._request_payload({"messages": summary_messages, "stream": True})
         try:
-            with httpx.Client(trust_env=False, follow_redirects=False, timeout=self.settings.timeout_seconds) as client:
+            with httpx.Client(
+                trust_env=False,
+                follow_redirects=False,
+                timeout=httpx.Timeout(self.settings.timeout_seconds, connect=min(5.0, self.settings.timeout_seconds)),
+            ) as client:
                 with client.stream(
                     "POST",
                     f"{self._base_url()}/chat/completions",
@@ -84,6 +88,7 @@ class AssistantProviderClient:
                 ) as response:
                     self._raise_for_status(response)
                     usage: dict[str, Any] = {}
+                    finished = False
                     for line in response.iter_lines():
                         if cancelled():
                             return
@@ -91,15 +96,20 @@ class AssistantProviderClient:
                             continue
                         data = line[5:].strip()
                         if data == "[DONE]":
+                            finished = True
                             break
                         try:
                             chunk = json.loads(data)
                             usage.update(chunk.get("usage") or {})
-                            text = chunk["choices"][0]["delta"].get("content") or ""
-                        except (json.JSONDecodeError, KeyError, IndexError, TypeError):
+                            choice = chunk["choices"][0]
+                            finished = finished or bool(choice.get("finish_reason"))
+                            text = (choice.get("delta") or {}).get("content") or ""
+                        except (json.JSONDecodeError, KeyError, IndexError, TypeError, AttributeError):
                             continue
                         if text:
                             yield str(text), None
+                    if not finished:
+                        raise AIProviderError("ASSISTANT_STREAM_INTERRUPTED", "模型输出流意外中断。", retriable=True)
                     yield (
                         "",
                         AssistantUsage(
@@ -139,7 +149,7 @@ class AssistantProviderClient:
                 f"{self._base_url()}/chat/completions",
                 headers=self._headers(),
                 json=self._request_payload(extra),
-                timeout=self.settings.timeout_seconds,
+                timeout=httpx.Timeout(self.settings.timeout_seconds, connect=min(5.0, self.settings.timeout_seconds)),
                 follow_redirects=False,
                 trust_env=False,
             )
@@ -149,7 +159,10 @@ class AssistantProviderClient:
             raise AIProviderError("ASSISTANT_PROVIDER_ERROR", "模型服务连接失败，请检查配置。") from exc
         self._raise_for_status(response)
         try:
-            return response.json()
+            payload = response.json()
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid response object")
+            return payload
         except ValueError as exc:
             raise AIProviderError("ASSISTANT_RESPONSE_INVALID", "模型返回的不是合法 JSON。") from exc
 
@@ -176,11 +189,20 @@ class AssistantProviderClient:
     @staticmethod
     def _raise_for_status(response: httpx.Response) -> None:
         if response.status_code == 429:
-            raise AIProviderError("ASSISTANT_RATE_LIMITED", "模型服务请求过于频繁，请稍后重试。", retriable=True)
+            raise AIProviderError(
+                "ASSISTANT_RATE_LIMITED", "模型服务请求过于频繁，请稍后重试。", retriable=True, http_status=429
+            )
         if response.status_code in {401, 403}:
-            raise AIProviderError("ASSISTANT_AUTH_FAILED", "模型服务认证失败，请检查 API Key。")
-        if response.status_code >= 400:
-            raise AIProviderError("ASSISTANT_PROVIDER_ERROR", f"模型服务返回 HTTP {response.status_code}。")
+            raise AIProviderError(
+                "ASSISTANT_AUTH_FAILED", "模型服务认证失败，请检查 API Key。", http_status=response.status_code
+            )
+        if response.status_code >= 300:
+            raise AIProviderError(
+                "ASSISTANT_PROVIDER_ERROR",
+                f"模型服务返回 HTTP {response.status_code}。",
+                http_status=response.status_code,
+                retriable=response.status_code >= 500,
+            )
 
 
 def _int_or_none(value: Any) -> int | None:

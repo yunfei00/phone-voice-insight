@@ -6,6 +6,7 @@ import json
 import re
 import time
 from collections.abc import Iterator
+from dataclasses import replace
 from datetime import date, timedelta
 from typing import Any
 
@@ -14,12 +15,13 @@ from django.conf import settings as django_settings
 from django.db import transaction
 from django.utils import timezone
 from pydantic import ValidationError
+from rest_framework.exceptions import ValidationError as DRFValidationError
 
+from apps.assistant.model_pool import candidates, mark_failed, mark_success
 from apps.assistant.models import (
     AssistantConversation,
     AssistantMessage,
     AssistantModelProfile,
-    AssistantModelSelection,
     ConversationStatus,
     MessageStatus,
 )
@@ -151,14 +153,45 @@ class AssistantOrchestrator:
     def __init__(self, conversation: AssistantConversation, response_message: AssistantMessage) -> None:
         self.conversation = conversation
         self.response_message = response_message
-        self.settings, self.profile_id = _resolve_settings(conversation)
+        self.profiles = candidates()
+        self.settings: AssistantProviderSettings
+        self.client: AssistantProviderClient
+        self.deadline = time.monotonic() + django_settings.ASSISTANT_MAX_EXECUTION_SECONDS
+
+    def _activate(self, profile: AssistantModelProfile, remaining_models: int, *, planning: bool) -> float:
+        remaining = self.deadline - time.monotonic()
+        if remaining < 1:
+            raise AIProviderError("ASSISTANT_TIMEOUT", "本次回答已达到总执行时间上限。")
+        # Reserve part of the remaining budget for lower-priority models.
+        budget = min(remaining, max(1.0, remaining / max(1, remaining_models)))
+        if planning:
+            budget = min(budget, 30.0)
+        try:
+            configured = settings_from_profile(profile)
+        except (DRFValidationError, ValueError) as exc:
+            raise AIProviderError("ASSISTANT_MODEL_CONFIGURATION_INVALID", "模型配置或内网授权无效。") from exc
+        self.settings = replace(configured, timeout_seconds=min(configured.timeout_seconds, max(1, int(budget))))
         self.client = AssistantProviderClient(self.settings)
-        self.response_message.model_profile_id_snapshot = self.profile_id
-        self.response_message.model_name_snapshot = self.settings.model
-        self.response_message.provider_snapshot = self.settings.provider
+        self.response_message.model_profile_id_snapshot = profile.pk
+        self.response_message.model_name_snapshot = configured.model
+        self.response_message.provider_snapshot = configured.provider
         self.response_message.save(
             update_fields=("model_profile_id_snapshot", "model_name_snapshot", "provider_snapshot", "updated_at")
         )
+        return min(self.deadline, time.monotonic() + budget)
+
+    def _model_status(self, profile: AssistantModelProfile, stage: str) -> dict[str, Any]:
+        return {"type": "status", "stage": stage, "label": f"正在使用模型 {profile.name}", "model": profile.model}
+
+    def _record_attempt(self, profile: AssistantModelProfile, error: AIProviderError) -> dict[str, Any]:
+        mark_failed(profile.pk)
+        return {
+            "type": "status",
+            "stage": "generating",
+            "label": f"模型 {profile.name} 不可用，正在尝试备用模型",
+            "model": profile.model,
+            "code": error.code,
+        }
 
     def stream(self, question: str, filters: dict[str, Any]) -> Iterator[dict[str, Any]]:
         started = time.perf_counter()
@@ -192,12 +225,36 @@ class AssistantOrchestrator:
                 *history,
                 {"role": "user", "content": question},
             ]
-            try:
-                native_plan = self.client.plan_with_tools(planning_messages, tool_specs())
-            except AIProviderError as exc:
-                if exc.code not in {"ASSISTANT_PROVIDER_ERROR", "ASSISTANT_RESPONSE_INVALID"}:
-                    raise
-                native_plan = None
+            if not self.profiles:
+                raise AIProviderError("AI_NOT_CONFIGURED", "管理员尚未选择可用的智能助手模型。")
+            native_plan = None
+            planning_index = 0
+            for index, profile in enumerate(self.profiles):
+                if self._cancelled():
+                    self._finish_cancelled()
+                    yield {"type": "cancelled", "message_id": str(self.response_message.id)}
+                    return
+                yield self._model_status(profile, "understanding")
+                try:
+                    self._activate(profile, len(self.profiles) - index, planning=True)
+                    try:
+                        native_plan = self.client.plan_with_tools(planning_messages, tool_specs())
+                    except AIProviderError as exc:
+                        # A model can support chat but not native function calling.
+                        if exc.http_status not in (400, 405, 422, 501):
+                            raise
+                        native_plan = None
+                except AIProviderError as exc:
+                    if self._cancelled():
+                        self._finish_cancelled()
+                        yield {"type": "cancelled", "message_id": str(self.response_message.id)}
+                        return
+                    yield self._record_attempt(profile, exc)
+                    continue
+                planning_index = index
+                break
+            else:
+                raise AIProviderError("ASSISTANT_MODELS_UNAVAILABLE", "已选智能助手模型均无法完成请求，请检查模型状态。")
             plans = native_plan if isinstance(native_plan, list) else [native_plan] if native_plan else []
             plans = [(name, args) for name, args in plans if name in TOOL_MODELS and isinstance(args, dict)]
             route_mode = "native_tool_call" if plans else "controlled_fallback"
@@ -295,16 +352,48 @@ class AssistantOrchestrator:
             ]
             output = ""
             usage = None
-            for chunk, current_usage in self.client.stream_summary(summary_messages, cancelled=self._cancelled):
-                if current_usage is not None:
-                    usage = current_usage
-                if chunk:
-                    output += chunk
-                    yield {"type": "delta", "content": chunk}
-            if self._cancelled():
-                self._finish_cancelled(content=output)
-                yield {"type": "cancelled", "message_id": str(self.response_message.id)}
-                return
+            for index in range(planning_index, len(self.profiles)):
+                profile = self.profiles[index]
+                if self._cancelled():
+                    self._finish_cancelled(content=output)
+                    yield {"type": "cancelled", "message_id": str(self.response_message.id)}
+                    return
+                yield self._model_status(profile, "generating")
+                output = ""
+                usage = None
+                try:
+                    attempt_deadline = self._activate(profile, len(self.profiles) - index, planning=False)
+                    for chunk, current_usage in self.client.stream_summary(
+                        summary_messages, cancelled=lambda: self._cancelled() or time.monotonic() >= attempt_deadline
+                    ):
+                        if current_usage is not None:
+                            usage = current_usage
+                        if chunk:
+                            output += chunk
+                            yield {"type": "delta", "content": chunk}
+                    if self._cancelled():
+                        self._finish_cancelled(content=output)
+                        yield {"type": "cancelled", "message_id": str(self.response_message.id)}
+                        return
+                    if time.monotonic() >= attempt_deadline:
+                        raise AIProviderError("ASSISTANT_TIMEOUT", "模型回答超时。")
+                    if not output.strip():
+                        raise AIProviderError("ASSISTANT_RESPONSE_INVALID", "模型未返回有效回答。")
+                except AIProviderError as exc:
+                    if self._cancelled():
+                        self._finish_cancelled(content=output)
+                        yield {"type": "cancelled", "message_id": str(self.response_message.id)}
+                        return
+                    yield self._record_attempt(profile, exc)
+                    if output:
+                        # Never concatenate two providers' partial answers.
+                        yield {"type": "reset"}
+                        output = ""
+                    continue
+                mark_success(profile.pk)
+                break
+            else:
+                raise AIProviderError("ASSISTANT_MODELS_UNAVAILABLE", "所有可用备用模型均未完成回答，请稍后重试。")
             self.response_message.content = output
             self.response_message.status = MessageStatus.COMPLETED
             self.response_message.latency_ms = (
@@ -461,15 +550,6 @@ class AssistantOrchestrator:
             updated_at=timezone.now(),
         )
         yield {"type": "error", "code": code, "message": message}
-
-
-def _resolve_settings(conversation: AssistantConversation) -> tuple[AssistantProviderSettings, int | None]:  # noqa: ARG001
-    """Resolve the administrator-selected model for every customer chat."""
-    selection = AssistantModelSelection.objects.select_related("profile").filter(slot="assistant").first()
-    profile = selection.profile if selection else None
-    if profile is None or not profile.is_active:
-        raise AIProviderError("AI_NOT_CONFIGURED", "管理员尚未在 AI 配置中选择可用的智能助手模型。")
-    return settings_from_profile(profile), profile.id
 
 
 def settings_from_profile(profile: AssistantModelProfile) -> AssistantProviderSettings:

@@ -10,6 +10,7 @@ from unittest.mock import patch
 
 import httpx
 import pytest
+from ai.providers.base import AIProviderError
 from django.contrib.auth import get_user_model
 from django.core.cache import cache
 from django.test import override_settings
@@ -27,7 +28,7 @@ from apps.assistant.models import (
     ConversationStatus,
     MessageStatus,
 )
-from apps.assistant.providers import AssistantProviderClient, AssistantProviderSettings
+from apps.assistant.providers import AssistantProviderClient, AssistantProviderSettings, AssistantUsage
 from apps.assistant.security import validate_ai_endpoint
 from apps.assistant.tools import execute_tool
 from apps.products.models import Product
@@ -221,9 +222,7 @@ def test_admin_selects_shared_assistant_model_and_viewer_cannot_modify(api_clien
         {"title": "普通用户对话", "model_profile": profile.id, "use_default_model": False},
         format="json",
     )
-    assert conversation.status_code == 201
-    assert conversation.data["model_profile"] is None
-    assert conversation.data["use_default_model"] is True
+    assert conversation.status_code == 403
 
 
 def test_ai_endpoint_blocks_private_address_and_allows_approved_ollama() -> None:
@@ -268,7 +267,7 @@ def test_conversations_and_messages_require_owner(api_client: APIClient) -> None
     conversation = create_conversation(owner)
     AssistantMessage.objects.create(conversation=conversation, role="USER", content="私有消息")
     other = get_user_model().objects.create_user(username="conversation-other", password="password")
-    UserProfile.objects.create(user=other, role=UserRole.VIEWER)
+    UserProfile.objects.create(user=other, role=UserRole.ADMIN)
     api_client.force_authenticate(other)
     assert api_client.get(f"/api/v1/assistant/conversations/{conversation.id}/").status_code == 404
     assert api_client.get(f"/api/v1/assistant/conversations/{conversation.id}/messages/").status_code == 404
@@ -585,3 +584,128 @@ def test_assistant_keeps_multiple_native_tool_results(api_client: APIClient) -> 
     message = conversation.messages.filter(role="ASSISTANT").get()
     assert len(message.tool_trace) == 2
     assert len(message.tool_result["results"]) == 2
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_ranked_assistant_pool_fails_over_and_cools_down(api_client: APIClient) -> None:
+    cache.clear()
+    user = current_user(api_client)
+    primary = create_profile(user, name="主模型", model="primary")
+    backup = create_profile(user, name="备用模型", model="backup")
+    config = api_client.post(
+        "/api/v1/assistant/models/select-assistant/",
+        {"models": [{"model_id": backup.pk, "priority": 20}, {"model_id": primary.pk, "priority": 10}]},
+        format="json",
+    )
+    assert config.status_code == 200
+    assert config.data["assistant_model_id"] == primary.pk
+    assert [row["model_id"] for row in config.data["assistant_models"]] == [primary.pk, backup.pk]
+    calls = []
+
+    def plan(client, _messages, _tools):  # type: ignore[no-untyped-def]
+        calls.append(client.settings.model)
+        if client.settings.model == "primary":
+            raise AIProviderError("ASSISTANT_TIMEOUT", "模型超时", retriable=True)
+        return None
+
+    conversation = create_conversation(user)
+    with patch.object(AssistantProviderClient, "plan_with_tools", autospec=True, side_effect=plan):
+        for _ in range(2):
+            request_id = uuid.uuid4()
+            response = api_client.post(
+                f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+                {"request_id": str(request_id), "content": "总结数据概况"},
+                format="json",
+            )
+            assert response.status_code == 200
+            events = consume_sse(response)
+            assert events[-1]["type"] == "done"
+            assert events[-1]["model"] == "backup"
+            message = AssistantMessage.objects.get(request_id=request_id)
+            assert message.model_profile_id_snapshot == backup.pk
+            assert message.status == MessageStatus.COMPLETED
+    assert calls == ["primary", "backup", "backup"]
+    cache.clear()
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_interrupted_assistant_response_is_replaced_not_concatenated(api_client: APIClient) -> None:
+    cache.clear()
+    user = current_user(api_client)
+    primary = create_profile(user, name="主模型", model="primary")
+    backup = create_profile(user, name="备用模型", model="backup")
+    config = api_client.post(
+        "/api/v1/assistant/models/select-assistant/",
+        {"models": [{"model_id": primary.pk, "priority": 10}, {"model_id": backup.pk, "priority": 20}]},
+        format="json",
+    )
+    assert config.status_code == 200
+    conversation = create_conversation(user)
+    request_id = uuid.uuid4()
+
+    def summary(client, _messages, *, cancelled):  # type: ignore[no-untyped-def]
+        assert not cancelled()
+        if client.settings.model == "primary":
+            yield "不完整的回答", None
+            raise AIProviderError("ASSISTANT_STREAM_INTERRUPTED", "连接中断")
+        yield "备用模型完整回答", None
+        yield "", AssistantUsage(total_tokens=10)
+
+    with patch.object(AssistantProviderClient, "stream_summary", autospec=True, side_effect=summary):
+        response = api_client.post(
+            f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+            {"request_id": str(request_id), "content": "总结数据概况"},
+            format="json",
+        )
+        events = consume_sse(response)
+    assert any(event["type"] == "reset" for event in events)
+    assert sum(event["type"] == "tool" for event in events) == 1
+    assert events[-1]["type"] == "done"
+    message = AssistantMessage.objects.get(request_id=request_id)
+    assert message.content == "备用模型完整回答"
+    assert message.model_profile_id_snapshot == backup.pk
+    assert message.total_tokens == 10
+    assert conversation.messages.filter(role="USER").count() == 1
+    cache.clear()
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_all_failed_models_release_conversation_and_allow_retry(api_client: APIClient) -> None:
+    cache.clear()
+    user = current_user(api_client)
+    primary = create_profile(user, name="主模型", model="primary")
+    backup = create_profile(user, name="备用模型", model="backup")
+    config = api_client.post(
+        "/api/v1/assistant/models/select-assistant/",
+        {"models": [{"model_id": primary.pk, "priority": 10}, {"model_id": backup.pk, "priority": 20}]},
+        format="json",
+    )
+    assert config.status_code == 200
+    conversation = create_conversation(user)
+    request_id = uuid.uuid4()
+    with patch.object(
+        AssistantProviderClient,
+        "plan_with_tools",
+        side_effect=AIProviderError("ASSISTANT_AUTH_FAILED", "认证失败"),
+    ) as plan:
+        response = api_client.post(
+            f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+            {"request_id": str(request_id), "content": "总结数据概况"},
+            format="json",
+        )
+        events = consume_sse(response)
+    assert plan.call_count == 2
+    assert events[-1]["type"] == "error"
+    assert events[-1]["code"] == "ASSISTANT_MODELS_UNAVAILABLE"
+    conversation.refresh_from_db()
+    assert conversation.status == ConversationStatus.FAILED
+    assert conversation.active_request_id is None
+    assert AssistantMessage.objects.get(request_id=request_id).status == MessageStatus.FAILED
+    assert cache.get(f"assistant:user:{user.pk}:active") is None
+    retry = api_client.post(
+        f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+        {"request_id": str(uuid.uuid4()), "content": "再次查询"},
+        format="json",
+    )
+    assert consume_sse(retry)[-1]["type"] == "done"
+    cache.clear()
