@@ -67,11 +67,11 @@ class DashboardMetricEvidenceView(APIView):
 
     def get(self, request: Request, metric: str) -> Response:
         from apps.reports.services import (
-            accepted_analyses,
+            analyzed_reviews,
             filtered_reviews,
             issue_aspects,
             parse_range,
-            valid_qualities,
+            valid_feedback_reviews,
         )
 
         allowed = {"raw_feedback", "valid_feedback", "ai_analyzed", "explicit_issue_feedback", "watch_issue_count"}
@@ -106,7 +106,7 @@ class DashboardMetricEvidenceView(APIView):
                 elif metric == "valid_feedback":
                     qs = filtered_reviews(params).filter(pk__in=valid_qualities(params).values("review_id"))
                 elif metric == "ai_analyzed":
-                    qs = filtered_reviews(params).filter(pk__in=accepted_analyses(params).values("content_id"))
+                    qs = analyzed_reviews(params)
                 else:
                     qs = filtered_reviews(params).filter(pk__in=issue_aspects(params).values("analysis__content_id"))
                 count = qs.count()
