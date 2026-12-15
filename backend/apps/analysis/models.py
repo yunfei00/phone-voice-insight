@@ -255,6 +255,13 @@ class AnalysisRun(TimeStampedModel):
     batch = models.ForeignKey(
         AnalysisBatch, on_delete=models.SET_NULL, related_name="structured_runs", null=True, blank=True
     )
+    pool_profile = models.ForeignKey(
+        "assistant.AssistantModelProfile",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        related_name="structured_pool_runs",
+    )
     status = models.CharField(max_length=30, choices=StructuredRunStatus.choices, default=StructuredRunStatus.PENDING)
     provider = models.CharField(max_length=80)
     model = models.CharField(max_length=150)
