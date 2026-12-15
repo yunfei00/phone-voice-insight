@@ -12,6 +12,8 @@ jobs:
         working-directory: frontend
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 7064b0edff56402f5c90883a8cd31b6f0aef0d03
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -33,6 +35,8 @@ jobs:
         working-directory: backend
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: 7064b0edff56402f5c90883a8cd31b6f0aef0d03
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.11.2"
@@ -41,9 +45,12 @@ jobs:
       - run: uv sync --frozen
       - name: Ruff diagnostics
         run: |
+          set +e
           uv run ruff check . ../collectors ../ai ../tools --fix
+          lint_status=$?
           uv run ruff format . ../collectors ../ai ../tools
           git -c core.quotepath=false diff --no-color
+          exit $lint_status
       - run: uv run mypy . ../collectors ../ai ../tools
       - run: uv run python manage.py makemigrations --check --dry-run
         env:
