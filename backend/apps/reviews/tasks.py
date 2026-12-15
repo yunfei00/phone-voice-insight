@@ -300,43 +300,16 @@ def reconcile_automatic_voice_pipeline() -> dict[str, int | str]:
 
     if not automation_is_enabled():
         return {"status": "disabled", "queued": 0}
-    # Reconcile unfinished governance and AI failures with a bounded retry
-    # budget. Do not requeue terminal AI decisions or exhausted failures.
-    from django.db.models import Count, Q
+    # Choose the oldest unfinished raw record, irrespective of keyword or
+    # governance classification. One automatic batch at a time avoids budget races.
+    from apps.reviews.services.raw_analysis import automatic_raw_candidates
 
-    ungoverned = list(
-        ReviewRecord.objects.filter(quality__isnull=True).values_list("product_id", "source_id").distinct()[:20]
-    )
-    terminal = (
-        GovernanceAIReview.Status.ACCEPTED,
-        GovernanceAIReview.Status.REJECTED,
-        GovernanceAIReview.Status.UNCERTAIN,
-        GovernanceAIReview.Status.SUCCEEDED,
-        GovernanceAIReview.Status.REVIEW_REQUIRED,
-    )
-    ai_pending = (
-        ReviewQuality.objects.filter(eligible_for_ai=True)
-        .exclude(ai_reviews__status__in=terminal)
-        .annotate(
-            error_attempts=Count(
-                "ai_reviews",
-                filter=Q(ai_reviews__status__in=(GovernanceAIReview.Status.ERROR, GovernanceAIReview.Status.FAILED)),
-            )
-        )
-        .filter(error_attempts__lt=settings.AI_AUTOMATION_MAX_ATTEMPTS)
-        .values_list("review__product_id", "review__source_id")
-        .distinct()[:20]
-    )
-    pairs = list(dict.fromkeys([*ungoverned, *list(ai_pending)]))[:20]
-    queued = 0
-    failed = 0
-    for product_id, source_id in pairs:
-        try:
-            run_automatic_voice_pipeline.delay(product_id, source_id)
-            queued += 1
-        except Exception:
-            logger.exception(
-                "automatic_pipeline_reconcile_dispatch_failed product_id=%s source_id=%s", product_id, source_id
-            )
-            failed += 1
-    return {"status": "partial" if failed else "queued", "queued": queued, "dispatch_failed": failed}
+    first = automatic_raw_candidates().order_by("pk").values_list("product_id", "source_id").first()
+    if first is None:
+        return {"status": "complete", "queued": 0}
+    try:
+        run_automatic_voice_pipeline.delay(*first)
+    except Exception:
+        logger.exception("automatic_pipeline_reconcile_dispatch_failed")
+        return {"status": "partial", "queued": 0, "dispatch_failed": 1}
+    return {"status": "queued", "queued": 1, "dispatch_failed": 0}
