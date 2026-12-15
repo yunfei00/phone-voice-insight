@@ -537,9 +537,14 @@ def member_status_rows() -> list[dict[str, Any]]:
             failed_attempts=Count(
                 "pk",
                 filter=Q(status=StructuredRunStatus.FAILED)
-                & ~Q(error_code__in=(
-                    "POOL_LEASE_LOST", "POOL_WORKER_INTERRUPTED", "POOL_BATCH_STOPPED", "POOL_MODEL_UNAVAILABLE"
-                ))
+                & ~Q(
+                    error_code__in=(
+                        "POOL_LEASE_LOST",
+                        "POOL_WORKER_INTERRUPTED",
+                        "POOL_BATCH_STOPPED",
+                        "POOL_MODEL_UNAVAILABLE",
+                    )
+                )
                 & ~Q(error_code__startswith="SKIPPED_"),
             ),
         )
