@@ -65,7 +65,9 @@ const brands = computed(() =>
   ),
 )
 const matchingProducts = computed(() =>
-  selectedBrand.value ? products.value.filter((product) => product.brand.id === selectedBrand.value) : products.value,
+  selectedBrand.value
+    ? products.value.filter((product) => product.brand.id === selectedBrand.value)
+    : products.value,
 )
 const rawScope = computed<RawAnalysisScope>(() => ({
   ...(selectedProduct.value ? { product_id: selectedProduct.value } : {}),
@@ -200,10 +202,10 @@ async function loadQuality(generation = requestGeneration): Promise<void> {
   try {
     const result = await withBoundedRetry(
       () =>
-        getStructuredQuality(
-          resultScope.value,
-          { signal: controller.signal, suppressGlobalError: true },
-        ),
+        getStructuredQuality(resultScope.value, {
+          signal: controller.signal,
+          suppressGlobalError: true,
+        }),
       controller.signal,
     )
     if (isCurrent(generation, productId)) quality.value = result
@@ -227,10 +229,10 @@ async function loadAggregates(generation = requestGeneration): Promise<void> {
   try {
     const result = await withBoundedRetry(
       () =>
-        getStructuredAggregates(
-          resultScope.value,
-          { signal: controller.signal, suppressGlobalError: true },
-        ),
+        getStructuredAggregates(resultScope.value, {
+          signal: controller.signal,
+          suppressGlobalError: true,
+        }),
       controller.signal,
     )
     if (isCurrent(generation, productId)) aggregates.value = result
@@ -374,7 +376,9 @@ async function startAnalysis(): Promise<void> {
   starting.value = true
   try {
     const result = await startRawAnalysis(rawScope.value)
-    ElMessage.success(result.queued ? `已提交 ${result.queued} 条原始数据，后台自动分析` : '当前范围已全部分析完成')
+    ElMessage.success(
+      result.queued ? `已提交 ${result.queued} 条原始数据，后台自动分析` : '当前范围已全部分析完成',
+    )
     await load()
   } catch (reason: unknown) {
     const detail = reason as { response?: { data?: { error_code?: string } } }
@@ -463,239 +467,303 @@ onUnmounted(() => {
         <el-button link type="primary" @click="router.push('/ai-tasks')">任务中心</el-button>
       </div>
       <div class="start-filters">
-        <el-select v-model="selectedBrand" filterable placeholder="全部品牌" :disabled="!scopeReady || starting" @change="changeBrand">
+        <el-select
+          v-model="selectedBrand"
+          filterable
+          placeholder="全部品牌"
+          :disabled="!scopeReady || starting"
+          @change="changeBrand"
+        >
           <el-option label="全部品牌" :value="0" />
-          <el-option v-for="brand in brands" :key="brand.id" :label="brand.name" :value="brand.id" />
+          <el-option
+            v-for="brand in brands"
+            :key="brand.id"
+            :label="brand.name"
+            :value="brand.id"
+          />
         </el-select>
-        <el-select v-model="selectedProduct" filterable placeholder="搜索手机型号" :disabled="!scopeReady || starting" @change="changeProduct">
+        <el-select
+          v-model="selectedProduct"
+          filterable
+          placeholder="搜索手机型号"
+          :disabled="!scopeReady || starting"
+          @change="changeProduct"
+        >
           <el-option label="全部手机" :value="0" />
-          <el-option v-for="product in matchingProducts" :key="product.id" :label="product.name" :value="product.id" />
+          <el-option
+            v-for="product in matchingProducts"
+            :key="product.id"
+            :label="product.name"
+            :value="product.id"
+          />
         </el-select>
-        <el-button type="primary" :loading="starting" :disabled="!scopeReady || !corpusProgress || corpusProgress.active || corpusProgress.remaining === 0" @click="startAnalysis">
+        <el-button
+          type="primary"
+          :loading="starting"
+          :disabled="
+            !scopeReady ||
+            !corpusProgress ||
+            corpusProgress.active ||
+            corpusProgress.remaining === 0
+          "
+          @click="startAnalysis"
+        >
           开始分析
         </el-button>
       </div>
-      <p class="scope-hint">不选具体型号即分析当前品牌的全部手机；全部品牌 + 全部手机即分析全部原始数据。</p>
+      <p class="scope-hint">
+        不选具体型号即分析当前品牌的全部手机；全部品牌 + 全部手机即分析全部原始数据。
+      </p>
       <el-alert v-if="progressError" :title="progressError" type="warning" :closable="false">
         <el-button text @click="loadProgress()">重试</el-button>
       </el-alert>
       <template v-if="corpusProgress">
         <div class="coverage-grid">
-          <div><span>原始数据</span><strong>{{ corpusProgress.total.toLocaleString() }}</strong></div>
-          <div><span>已分析</span><strong>{{ corpusProgress.ai_completed.toLocaleString() }}</strong></div>
-          <div><span>待分析</span><strong>{{ corpusProgress.remaining.toLocaleString() }}</strong></div>
+          <div>
+            <span>原始数据</span><strong>{{ corpusProgress.total.toLocaleString() }}</strong>
+          </div>
+          <div>
+            <span>已分析</span><strong>{{ corpusProgress.ai_completed.toLocaleString() }}</strong>
+          </div>
+          <div>
+            <span>待分析</span><strong>{{ corpusProgress.remaining.toLocaleString() }}</strong>
+          </div>
         </div>
-        <el-progress :percentage="corpusProgress.total ? Math.round(corpusProgress.ai_completed / corpusProgress.total * 100) : 100" />
-        <p v-if="corpusProgress.active">已有分析任务 · 当前范围 {{ corpusProgress.running }} 条处理中、{{ corpusProgress.queued }} 条排队。可在任务中心暂停或查看详情。</p>
+        <el-progress
+          :percentage="
+            corpusProgress.total
+              ? Math.round((corpusProgress.ai_completed / corpusProgress.total) * 100)
+              : 100
+          "
+        />
+        <p v-if="corpusProgress.active">
+          已有分析任务 · 当前范围 {{ corpusProgress.running }} 条处理中、{{
+            corpusProgress.queued
+          }}
+          条排队。可在任务中心暂停或查看详情。
+        </p>
         <p v-else-if="corpusProgress.remaining === 0">当前范围已全部完成。</p>
-        <p v-if="corpusProgress.unassigned_count">另有 {{ corpusProgress.unassigned_count }} 条待确认机型的暂存记录，尚未进入正式原始数据表。</p>
-        <p v-if="corpusProgress.failed_pending">其中 {{ corpusProgress.failed_pending }} 条曾分析失败，仍计入待分析，下次开始时会重试。</p>
+        <p v-if="corpusProgress.unassigned_count">
+          另有
+          {{ corpusProgress.unassigned_count }} 条待确认机型的暂存记录，尚未进入正式原始数据表。
+        </p>
+        <p v-if="corpusProgress.failed_pending">
+          其中 {{ corpusProgress.failed_pending }} 条曾分析失败，仍计入待分析，下次开始时会重试。
+        </p>
       </template>
     </el-card>
     <details class="analysis-details">
       <summary>分析结果、模型状态与任务详情</summary>
       <StructuredModelPoolStatus />
-    <el-alert v-if="qualityError" :title="qualityError" type="warning" show-icon :closable="false">
-      <el-button text @click="loadQuality()">重试质量统计</el-button>
-    </el-alert>
-    <div v-loading="qualityLoading" class="metric-grid">
-      <el-card shadow="never"
-        ><span>AI 已分析量</span><strong>{{ corpusProgress?.ai_completed || 0 }}</strong></el-card
-      >
-      <el-card shadow="never"
-        ><span>成功分析量</span><strong>{{ quality?.successful_runs || 0 }}</strong></el-card
-      >
-      <el-card shadow="never"
-        ><span>Schema 合法率</span
-        ><strong>{{
-          quality?.schema_valid_rate == null
-            ? '尚无数据'
-            : (quality.schema_valid_rate * 100).toFixed(1) + '%'
-        }}</strong></el-card
-      >
-      <el-card shadow="never"
-        ><span>待人工处理</span><strong>{{ quality?.review_required ?? 0 }}</strong
-        ><router-link :to="{ name: 'manual-analysis' }">查看人工处理列表</router-link></el-card
-      >
-      <el-card shadow="never"
-        ><span>明确问题/观点</span><strong>{{ aggregates?.opinion_count || 0 }}</strong></el-card
-      >
-      <el-card shadow="never"
-        ><span>分析失败量</span
-        ><strong>{{
-          (quality?.total_runs || 0) - (quality?.successful_runs || 0)
-        }}</strong></el-card
-      >
-    </div>
-    <el-card shadow="never">
-      <div class="filters">
-        <el-input
-          v-model="filters.search"
-          clearable
-          placeholder="搜索原文、摘要或证据"
-          @keyup.enter="applyResultFilters"
-        />
-        <el-select v-model="filters.aspect_code" clearable placeholder="一级分类">
-          <el-option
-            v-for="tag in taxonomy?.domains"
-            :key="tag.tag_id"
-            :label="`${tag.name} (${tag.tag_id})`"
-            :value="tag.tag_id"
-          />
-        </el-select>
-        <el-select v-model="filters.sentiment" clearable placeholder="情感">
-          <el-option
-            v-for="value in ['POSITIVE', 'NEUTRAL', 'NEGATIVE', 'MIXED', 'UNKNOWN']"
-            :key="value"
-            :value="value"
-          />
-        </el-select>
-        <el-button type="primary" @click="applyResultFilters">查询</el-button>
-      </div>
-    </el-card>
-    <el-alert
-      v-if="taxonomyError"
-      :title="taxonomyError"
-      type="warning"
-      show-icon
-      :closable="false"
-    >
-      <el-button text @click="loadTaxonomy()">重试分类体系</el-button>
-    </el-alert>
-    <el-alert v-if="error" :title="error" type="error" show-icon
-      ><el-button text @click="load">重试</el-button></el-alert
-    >
-    <div v-loading="loading" class="analysis-list">
-      <el-empty
-        v-if="!loading && !error && !items.length"
-        description="暂无结构化分析结果，请点击开始分析"
-      />
-      <el-card v-for="item in items" :key="item.id" class="analysis-card" shadow="hover">
-        <template #header>
-          <div class="card-title">
-            <a
-              v-if="item.source_url"
-              class="original-post-link"
-              :href="item.source_url"
-              target="_blank"
-              rel="noopener noreferrer"
-              :title="`打开原始帖子：${item.original_title || item.content}`"
-              >{{ item.original_title || `反馈 #${item.content}` }} ↗</a
-            >
-            <strong v-else :title="'未采集到原帖链接'">{{
-              item.original_title || `反馈 #${item.content}`
-            }}</strong>
-            ><span> {{ item.product_name }} · {{ item.source_name }}</span>
-          </div>
-        </template>
-        <p class="original">{{ item.original_content }}</p>
-        <p class="summary">AI 摘要：{{ item.summary || '—' }}</p>
-        <div class="opinions">
-          <div v-for="aspect in item.aspects" :key="aspect.id" class="opinion">
-            <div>
-              <el-tag>{{ aspect.aspect_code }}</el-tag
-              ><el-tag effect="plain">{{ aspect.topic_code }}</el-tag
-              ><el-tag
-                :type="
-                  aspect.sentiment === 'NEGATIVE'
-                    ? 'danger'
-                    : aspect.sentiment === 'POSITIVE'
-                      ? 'success'
-                      : 'info'
-                "
-                >{{ aspect.sentiment }}</el-tag
-              ><el-tag type="warning" effect="plain">{{ aspect.severity }}</el-tag>
-            </div>
-            <p>
-              <strong>证据：</strong
-              ><HighlightText :text="item.original_content" :keyword="aspect.evidence_text" />
-            </p>
-            <small
-              >置信度 {{ Number(aspect.confidence).toFixed(2) }} · {{ aspect.intent }} ·
-              {{ aspect.issue_type }}</small
-            >
-          </div>
-          <el-empty v-if="!item.aspects.length" :image-size="48" description="无相关观点" />
-        </div>
-        <footer>
-          <span
-            >{{ item.provider }} / {{ item.model }} · {{ item.prompt_version }} · Schema
-            {{ item.schema_version }}</span
-          >
-        </footer>
-      </el-card>
-    </div>
-    <el-pagination
-      v-model:current-page="page"
-      :page-size="10"
-      :total="count"
-      layout="prev, pager, next, total"
-      @current-change="loadResults"
-    />
-    <el-alert
-      v-if="aggregatesError"
-      :title="aggregatesError"
-      type="warning"
-      show-icon
-      :closable="false"
-    >
-      <el-button text @click="loadAggregates()">重试聚合统计</el-button>
-    </el-alert>
-    <el-card v-loading="aggregatesLoading" shadow="never">
-      <template #header><strong>高频问题与分类</strong></template>
-      <div class="ranking">
-        <el-tag v-for="item in aggregates?.high_frequency_clusters || []" :key="item.topic_code">
-          {{ item.topic_code }} · {{ item.count }}
-        </el-tag>
-        <el-empty
-          v-if="!aggregates?.high_frequency_clusters.length"
-          :image-size="48"
-          description="暂无聚合结果"
-        />
-      </div>
-    </el-card>
-    <el-card v-loading="batchesLoading" shadow="never">
-      <template #header><strong>最近分析任务</strong></template>
       <el-alert
-        v-if="batchesError"
-        :title="batchesError"
+        v-if="qualityError"
+        :title="qualityError"
         type="warning"
         show-icon
         :closable="false"
       >
-        <el-button text @click="loadBatches()">重试任务列表</el-button>
+        <el-button text @click="loadQuality()">重试质量统计</el-button>
       </el-alert>
-      <el-table :data="batches" empty-text="暂无自动分析任务">
-        <el-table-column prop="id" label="任务 ID" width="90" />
-        <el-table-column prop="product_name" label="产品" />
-        <el-table-column label="状态" width="120">
-          <template #default="{ row }">
-            <el-tag :type="batchStatusType(row.status)">{{ batchStatusLabel(row.status) }}</el-tag>
-          </template>
-        </el-table-column>
-        <el-table-column label="进度"
-          ><template #default="{ row }"
-            >{{ row.success_count + row.failed_count + row.skipped_count }} /
-            {{ row.requested_count }}</template
-          ></el-table-column
+      <div v-loading="qualityLoading" class="metric-grid">
+        <el-card shadow="never"
+          ><span>AI 已分析量</span><strong>{{ corpusProgress?.ai_completed || 0 }}</strong></el-card
         >
-        <el-table-column prop="success_count" label="成功" width="85" />
-        <el-table-column prop="failed_count" label="失败" width="85" />
-        <el-table-column label="失败原因" min-width="170" show-overflow-tooltip>
-          <template #default="{ row }">{{
-            row.error_message || (row.failed_count ? '在任务中心查看失败帖子' : '—')
-          }}</template>
-        </el-table-column>
-        <el-table-column prop="total_tokens" label="Token" width="100" />
-      </el-table>
+        <el-card shadow="never"
+          ><span>成功分析量</span><strong>{{ quality?.successful_runs || 0 }}</strong></el-card
+        >
+        <el-card shadow="never"
+          ><span>Schema 合法率</span
+          ><strong>{{
+            quality?.schema_valid_rate == null
+              ? '尚无数据'
+              : (quality.schema_valid_rate * 100).toFixed(1) + '%'
+          }}</strong></el-card
+        >
+        <el-card shadow="never"
+          ><span>待人工处理</span><strong>{{ quality?.review_required ?? 0 }}</strong
+          ><router-link :to="{ name: 'manual-analysis' }">查看人工处理列表</router-link></el-card
+        >
+        <el-card shadow="never"
+          ><span>明确问题/观点</span><strong>{{ aggregates?.opinion_count || 0 }}</strong></el-card
+        >
+        <el-card shadow="never"
+          ><span>分析失败量</span
+          ><strong>{{
+            (quality?.total_runs || 0) - (quality?.successful_runs || 0)
+          }}</strong></el-card
+        >
+      </div>
+      <el-card shadow="never">
+        <div class="filters">
+          <el-input
+            v-model="filters.search"
+            clearable
+            placeholder="搜索原文、摘要或证据"
+            @keyup.enter="applyResultFilters"
+          />
+          <el-select v-model="filters.aspect_code" clearable placeholder="一级分类">
+            <el-option
+              v-for="tag in taxonomy?.domains"
+              :key="tag.tag_id"
+              :label="`${tag.name} (${tag.tag_id})`"
+              :value="tag.tag_id"
+            />
+          </el-select>
+          <el-select v-model="filters.sentiment" clearable placeholder="情感">
+            <el-option
+              v-for="value in ['POSITIVE', 'NEUTRAL', 'NEGATIVE', 'MIXED', 'UNKNOWN']"
+              :key="value"
+              :value="value"
+            />
+          </el-select>
+          <el-button type="primary" @click="applyResultFilters">查询</el-button>
+        </div>
+      </el-card>
+      <el-alert
+        v-if="taxonomyError"
+        :title="taxonomyError"
+        type="warning"
+        show-icon
+        :closable="false"
+      >
+        <el-button text @click="loadTaxonomy()">重试分类体系</el-button>
+      </el-alert>
+      <el-alert v-if="error" :title="error" type="error" show-icon
+        ><el-button text @click="load">重试</el-button></el-alert
+      >
+      <div v-loading="loading" class="analysis-list">
+        <el-empty
+          v-if="!loading && !error && !items.length"
+          description="暂无结构化分析结果，请点击开始分析"
+        />
+        <el-card v-for="item in items" :key="item.id" class="analysis-card" shadow="hover">
+          <template #header>
+            <div class="card-title">
+              <a
+                v-if="item.source_url"
+                class="original-post-link"
+                :href="item.source_url"
+                target="_blank"
+                rel="noopener noreferrer"
+                :title="`打开原始帖子：${item.original_title || item.content}`"
+                >{{ item.original_title || `反馈 #${item.content}` }} ↗</a
+              >
+              <strong v-else :title="'未采集到原帖链接'">{{
+                item.original_title || `反馈 #${item.content}`
+              }}</strong>
+              ><span> {{ item.product_name }} · {{ item.source_name }}</span>
+            </div>
+          </template>
+          <p class="original">{{ item.original_content }}</p>
+          <p class="summary">AI 摘要：{{ item.summary || '—' }}</p>
+          <div class="opinions">
+            <div v-for="aspect in item.aspects" :key="aspect.id" class="opinion">
+              <div>
+                <el-tag>{{ aspect.aspect_code }}</el-tag
+                ><el-tag effect="plain">{{ aspect.topic_code }}</el-tag
+                ><el-tag
+                  :type="
+                    aspect.sentiment === 'NEGATIVE'
+                      ? 'danger'
+                      : aspect.sentiment === 'POSITIVE'
+                        ? 'success'
+                        : 'info'
+                  "
+                  >{{ aspect.sentiment }}</el-tag
+                ><el-tag type="warning" effect="plain">{{ aspect.severity }}</el-tag>
+              </div>
+              <p>
+                <strong>证据：</strong
+                ><HighlightText :text="item.original_content" :keyword="aspect.evidence_text" />
+              </p>
+              <small
+                >置信度 {{ Number(aspect.confidence).toFixed(2) }} · {{ aspect.intent }} ·
+                {{ aspect.issue_type }}</small
+              >
+            </div>
+            <el-empty v-if="!item.aspects.length" :image-size="48" description="无相关观点" />
+          </div>
+          <footer>
+            <span
+              >{{ item.provider }} / {{ item.model }} · {{ item.prompt_version }} · Schema
+              {{ item.schema_version }}</span
+            >
+          </footer>
+        </el-card>
+      </div>
       <el-pagination
-        v-model:current-page="batchPage"
+        v-model:current-page="page"
         :page-size="10"
-        :total="batchCount"
+        :total="count"
         layout="prev, pager, next, total"
-        @current-change="loadBatches"
+        @current-change="loadResults"
       />
-    </el-card>
+      <el-alert
+        v-if="aggregatesError"
+        :title="aggregatesError"
+        type="warning"
+        show-icon
+        :closable="false"
+      >
+        <el-button text @click="loadAggregates()">重试聚合统计</el-button>
+      </el-alert>
+      <el-card v-loading="aggregatesLoading" shadow="never">
+        <template #header><strong>高频问题与分类</strong></template>
+        <div class="ranking">
+          <el-tag v-for="item in aggregates?.high_frequency_clusters || []" :key="item.topic_code">
+            {{ item.topic_code }} · {{ item.count }}
+          </el-tag>
+          <el-empty
+            v-if="!aggregates?.high_frequency_clusters.length"
+            :image-size="48"
+            description="暂无聚合结果"
+          />
+        </div>
+      </el-card>
+      <el-card v-loading="batchesLoading" shadow="never">
+        <template #header><strong>最近分析任务</strong></template>
+        <el-alert
+          v-if="batchesError"
+          :title="batchesError"
+          type="warning"
+          show-icon
+          :closable="false"
+        >
+          <el-button text @click="loadBatches()">重试任务列表</el-button>
+        </el-alert>
+        <el-table :data="batches" empty-text="暂无自动分析任务">
+          <el-table-column prop="id" label="任务 ID" width="90" />
+          <el-table-column prop="product_name" label="产品" />
+          <el-table-column label="状态" width="120">
+            <template #default="{ row }">
+              <el-tag :type="batchStatusType(row.status)">{{
+                batchStatusLabel(row.status)
+              }}</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column label="进度"
+            ><template #default="{ row }"
+              >{{ row.success_count + row.failed_count + row.skipped_count }} /
+              {{ row.requested_count }}</template
+            ></el-table-column
+          >
+          <el-table-column prop="success_count" label="成功" width="85" />
+          <el-table-column prop="failed_count" label="失败" width="85" />
+          <el-table-column label="失败原因" min-width="170" show-overflow-tooltip>
+            <template #default="{ row }">{{
+              row.error_message || (row.failed_count ? '在任务中心查看失败帖子' : '—')
+            }}</template>
+          </el-table-column>
+          <el-table-column prop="total_tokens" label="Token" width="100" />
+        </el-table>
+        <el-pagination
+          v-model:current-page="batchPage"
+          :page-size="10"
+          :total="batchCount"
+          layout="prev, pager, next, total"
+          @current-change="loadBatches"
+        />
+      </el-card>
     </details>
   </section>
 </template>
