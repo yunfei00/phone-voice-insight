@@ -242,9 +242,6 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
             "thread_id", "thread_url", "attempts", "last_error", "next_reply_page"
         )
     )
-    failed_items = list(
-        task.discovered_threads.filter(status=DiscoveryStatus.FAILED).values_list("thread_id", flat=True)
-    )
     failed_details = list(
         task.discovered_threads.filter(status=DiscoveryStatus.FAILED).values(
             "thread_id", "thread_url", "attempts", "last_error", "next_reply_page", "listing_data__title"
@@ -252,6 +249,7 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
     )
     for detail in failed_details:
         detail["title"] = detail.pop("listing_data__title") or ""
+    failed_items = [detail["thread_id"] for detail in failed_details]
     pending = task.discovered_threads.filter(status=DiscoveryStatus.PENDING).count()
     reply_pages = sum(task.discovered_threads.values_list("reply_pages_scanned", flat=True))
     source_replies = sum(
@@ -319,7 +317,9 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
         "access_blocked_skipped_threads": len(blocked),
         "access_blocked_thread_details": blocked,
         "accessible_scope_verified": strict_verified,
-        "verification_outcome": "COMPLETED_WITH_EXCEPTIONS" if with_exceptions else "COMPLETE" if verified else "FAILED",
+        "verification_outcome": (
+            "COMPLETED_WITH_EXCEPTIONS" if with_exceptions else "COMPLETE" if verified else "FAILED"
+        ),
         "accepted_unresolved_threads": failed_count if tolerated else 0,
         "isolated_failure_limit": exception_limit,
         "pending_thread_count": pending,
