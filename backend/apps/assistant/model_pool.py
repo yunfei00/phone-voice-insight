@@ -14,11 +14,15 @@ COOLDOWN_SECONDS = 60
 
 def configured_pool() -> list[tuple[int, AssistantModelProfile]]:
     rows = list(
-        AssistantModelSelection.objects.filter(slot__startswith=PREFIX).select_related("profile", "profile__service").order_by("slot")
+        AssistantModelSelection.objects.filter(slot__startswith=PREFIX)
+        .select_related("profile", "profile__service")
+        .order_by("slot")
     )
     if rows:
         return [(int(row.slot[len(PREFIX) : len(PREFIX) + 4]), row.profile) for row in rows if row.profile]
-    legacy = AssistantModelSelection.objects.select_related("profile", "profile__service").filter(slot="assistant").first()
+    legacy = (
+        AssistantModelSelection.objects.select_related("profile", "profile__service").filter(slot="assistant").first()
+    )
     return [(100, legacy.profile)] if legacy and legacy.profile else []
 
 
@@ -28,7 +32,8 @@ def pool_status() -> list[dict[str, int | bool]]:
             "model_id": profile.pk,
             "priority": priority,
             "is_active": profile.available,
-            "cooling_down": bool(cache.get(f"assistant:model:cooldown:{profile.pk}")) or service_cooling(profile.service_id),
+            "cooling_down": bool(cache.get(f"assistant:model:cooldown:{profile.pk}"))
+            or service_cooling(profile.service_id),
         }
         for priority, profile in configured_pool()
     ]
