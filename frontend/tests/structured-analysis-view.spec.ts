@@ -58,7 +58,7 @@ const products = {
   previous: null,
   results: [
     { id: 1, name: '荣耀 Power', brand: { id: 11, name: '荣耀' } },
-    { id: 2, name: '荣耀 Power2', brand_name: '荣耀' },
+    { id: 2, name: '荣耀 Power2', brand: { id: 11, name: '荣耀' } },
   ],
 }
 
