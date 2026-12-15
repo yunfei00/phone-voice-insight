@@ -438,10 +438,20 @@ class CollectionTargetStateViewSet(ReadOnlyModelViewSet):
 
     @action(detail=True, methods=("post",), url_path="start-smart")
     def start_smart(self, request: Request, pk: str | None = None) -> Response:
-        del request, pk
+        del pk
         state = self.get_object()
+        accept_task_id = request.data.get("accept_exceptions_task_id")
+        if accept_task_id is not None:
+            if get_user_role(request.user) != UserRole.ADMIN:
+                return Response({"detail": "仅管理员可确认异常结案"}, status=status.HTTP_403_FORBIDDEN)
+            if type(accept_task_id) is not int or accept_task_id < 1:
+                return Response({"detail": "无效的任务编号"}, status=status.HTTP_400_BAD_REQUEST)
         try:
-            result = start_smart_collection(state.source_target_id)
+            result = start_smart_collection(
+                state.source_target_id,
+                accept_task_id=accept_task_id,
+                accepted_by=request.user.pk if accept_task_id is not None else None,
+            )
         except SmartCollectionRejected as exc:
             return Response({"code": exc.code, "detail": str(exc)}, status=status.HTTP_409_CONFLICT)
         return Response(
