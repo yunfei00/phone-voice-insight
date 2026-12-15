@@ -4,6 +4,7 @@ import pytest
 from django.utils import timezone
 
 from apps.accounts.models import AIProviderName, UserAIConfiguration, UserProfile, UserRole
+from apps.analysis.models import AnalysisBatch
 from apps.reviews.models import ContentPurpose, GovernanceAIReview, ReviewQuality, ReviewRecord
 from apps.reviews.services.automatic_pipeline import _govern_new_records, run_automatic_pipeline
 
@@ -41,7 +42,7 @@ def test_automatic_pipeline_is_disabled_by_environment(product: Any, settings: A
 
 
 @pytest.mark.django_db
-def test_automatic_pipeline_queues_only_accepted_content(
+def test_automatic_pipeline_queues_raw_records_even_without_governance_acceptance(
     product: Any,
     source: Any,
     source_target: Any,
@@ -65,22 +66,18 @@ def test_automatic_pipeline_queues_only_accepted_content(
     settings.AI_AUTOMATION_REQUESTS_PER_MINUTE = 6
     settings.AI_ALLOW_FAKE_PROVIDER = True
 
-    def accept(quality_id: int, provider: object, *, force: bool = False) -> GovernanceAIReview:
-        del provider, force
-        return GovernanceAIReview.objects.create(
-            quality_id=quality_id,
-            status=GovernanceAIReview.Status.ACCEPTED,
-            rule_eligible=True,
-            ai_eligible=True,
-            confidence=0.95,
-            reason="明确续航反馈",
-            evidence="掉电百分之二十",
-            input_hash="automatic-input-hash",
-            prompt_tokens=10,
-            completion_tokens=5,
-            reviewed_at=timezone.now(),
-            attempt_count=1,
-        )
+    quality.eligible_for_ai = False
+    quality.save(update_fields=("eligible_for_ai",))
+    raw = ReviewRecord.objects.create(
+        source=source,
+        source_target=source_target,
+        product=product,
+        external_id="ungoverned-reply",
+        record_type="REPLY",
+        content="我也遇到了",
+        content_hash="ungoverned-reply-hash",
+        collected_at=timezone.now(),
+    )
 
     queued: list[tuple[int, list[int]]] = []
 
@@ -92,7 +89,6 @@ def test_automatic_pipeline_queues_only_accepted_content(
         queued.append((batch_id, content_ids))
         return Result()
 
-    monkeypatch.setattr("apps.reviews.tasks.review_quality_with_ai", accept)
     monkeypatch.setattr(
         "apps.reviews.services.automatic_pipeline.run_structured_analysis_batch_task.delay",
         enqueue,
@@ -101,11 +97,14 @@ def test_automatic_pipeline_queues_only_accepted_content(
     result = run_automatic_pipeline(product.id, source.id)
 
     assert result.status == "STRUCTURED_QUEUED", result
-    assert result.accepted == 1
-    assert result.ai_items == 1
-    assert result.prompt_tokens == 10
-    assert result.completion_tokens == 5
-    assert queued == [(result.structured_batch_id, [quality.review_id])]
+    assert result.accepted == 0
+    assert result.ai_items == 0
+    assert not GovernanceAIReview.objects.exists()
+    assert queued == [(result.structured_batch_id, [quality.review_id, raw.pk])]
+    assert AnalysisBatch.objects.get(pk=result.structured_batch_id).corpus_version == "raw-auto-v1"
+    # A second automatic invocation must not queue duplicate work.
+    assert run_automatic_pipeline(product.id, source.id).status == "STRUCTURED_ACTIVE"
+    assert len(queued) == 1
 
 
 @pytest.mark.django_db
