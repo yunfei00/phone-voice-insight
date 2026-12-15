@@ -10,7 +10,6 @@ from pgvector.django import VectorField  # type: ignore[import-untyped]
 from apps.accounts.models import AIProviderName, AIThinkingMode
 from apps.common.models import TimeStampedModel
 
-
 OLLAMA_KEEP_ALIVE_CHOICES = (
     ("default", "Server default"),
     ("10m", "10 minutes"),
