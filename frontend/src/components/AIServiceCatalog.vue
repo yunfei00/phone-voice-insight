@@ -120,22 +120,32 @@ function serviceError(error: unknown, fallback: string): string {
   if (!axios.isAxiosError(error)) return error instanceof Error ? error.message : fallback
   const data = error.response?.data
   const labels: Record<string, string> = {
-    base_url: 'API 地址', name: '服务名称', provider: '接口类型', api_key: 'API Key',
-    ollama_keep_alive: '驻留策略', ollama_num_ctx: '上下文长度',
-    temperature: 'Temperature', timeout_seconds: '请求超时', max_output_tokens: '输出 Tokens',
-    thinking_mode: '思考模式', detail: '', non_field_errors: '',
+    base_url: 'API 地址',
+    name: '服务名称',
+    provider: '接口类型',
+    api_key: 'API Key',
+    ollama_keep_alive: '驻留策略',
+    ollama_num_ctx: '上下文长度',
+    temperature: 'Temperature',
+    timeout_seconds: '请求超时',
+    max_output_tokens: '输出 Tokens',
+    thinking_mode: '思考模式',
+    detail: '',
+    non_field_errors: '',
   }
   if (data && typeof data === 'object') {
     const messages = Object.entries(labels).flatMap(([field, label]) => {
       const value: unknown = data[field]
       const errors = Array.isArray(value) ? value : [value]
-      return errors.filter((item): item is string => typeof item === 'string').map(
-        (item) => label ? label + '：' + item : item,
-      )
+      return errors
+        .filter((item): item is string => typeof item === 'string')
+        .map((item) => (label ? label + '：' + item : item))
     })
     if (messages.length) return messages.join('；')
   }
-  return error.response?.status ? fallback + '（HTTP ' + error.response.status + '）' : fallback + '，请检查网络连接'
+  return error.response?.status
+    ? fallback + '（HTTP ' + error.response.status + '）'
+    : fallback + '，请检查网络连接'
 }
 
 async function save(): Promise<void> {
@@ -283,7 +293,10 @@ onMounted(load)
         }}</el-tag>
       </div>
       <el-alert v-if="saveError" :title="saveError" type="error" :closable="false" show-icon />
-      <p v-if="form.provider === 'ollama'">填写 Ollama 服务根地址，例如 http://192.168.1.100:11434。保存无需模型名称；保存后批量获取模型列表。内网地址须加入后端受信任白名单。</p>
+      <p v-if="form.provider === 'ollama'">
+        填写 Ollama 服务根地址，例如
+        http://192.168.1.100:11434。保存无需模型名称；保存后批量获取模型列表。内网地址须加入后端受信任白名单。
+      </p>
       <el-form label-position="top">
         <div class="service-grid">
           <el-form-item label="服务名称"
