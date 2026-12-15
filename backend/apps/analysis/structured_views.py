@@ -643,7 +643,7 @@ class StructuredBatchViewSet(ViewSet):
                 batch.status = AnalysisBatchStatus.CANCELLED
                 batch.finished_at = timezone.now()
                 batch.save(update_fields=("status", "finished_at", "updated_at"))
-            if batch.corpus_version == "structured-reclass-v2":
+            if batch.corpus_version == "structured-reclass-v2" or batch.corpus_version.startswith("raw-"):
                 # Preserve the batch-to-run link used by the reclassification
                 # progress query; hide only the task-center history row.
                 if not batch.error_message.startswith("HISTORY_HIDDEN:"):
