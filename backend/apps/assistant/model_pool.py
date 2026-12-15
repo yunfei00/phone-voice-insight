@@ -6,7 +6,6 @@ from django.core.cache import cache
 from django.db import transaction
 
 from apps.assistant.models import AssistantModelProfile, AssistantModelSelection
-
 from apps.assistant.service_health import service_cooling
 
 PREFIX = "assistant-pool-"
@@ -53,7 +52,9 @@ def save_pool(configs: dict[int, int]) -> int:
 
 
 def candidates() -> list[AssistantModelProfile]:
-    active = [profile for _, profile in configured_pool() if profile.available and not service_cooling(profile.service_id)]
+    active = [
+        profile for _, profile in configured_pool() if profile.available and not service_cooling(profile.service_id)
+    ]
     ready = [profile for profile in active if not cache.get(f"assistant:model:cooldown:{profile.pk}")]
     # If every model is cooling down, probe once in priority order instead of blocking recovery.
     return ready + [profile for profile in active if profile not in ready]
