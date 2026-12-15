@@ -33,7 +33,8 @@ from apps.analysis.models import (
     StructuredRunStatus,
 )
 from apps.analysis.services.structured_engine import analyze_content
-from apps.assistant.models import AssistantModelSelection
+from apps.assistant.models import AIModelService, AssistantModelSelection
+from apps.assistant.service_health import mark_service_failed, service_cooling
 from apps.reviews.models import ReviewRecord
 
 logger = logging.getLogger(__name__)
@@ -44,6 +45,12 @@ ACTIVE = (AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING)
 TERMINAL = ("SUCCESS", "FAILED", "SKIPPED")
 SUCCESS_RUNS = (StructuredRunStatus.SUCCEEDED, StructuredRunStatus.REVIEW_REQUIRED)
 QUALITY_ERRORS = {"STRUCTURED_VALIDATION_FAILED", "AI_EMPTY_RESPONSE", "POOL_ITEM_ERROR"}
+
+
+def _enabled_members():  # type: ignore[no-untyped-def]
+    return StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True).exclude(
+        profile__service_id__in=AIModelService.objects.filter(is_active=False).values("pk")
+    )
 
 
 def pool_configured() -> bool:
@@ -153,7 +160,12 @@ def claim_item(batch_id: int, coordinator: str, member_id: int) -> tuple[int, st
         .filter(pk=member_id, enabled=True, profile__is_active=True)
         .first()
     )
-    if member is None or (member.cooldown_until and member.cooldown_until > now):
+    if (
+        member is None
+        or not member.profile.available
+        or service_cooling(member.profile.service_id)
+        or (member.cooldown_until and member.cooldown_until > now)
+    ):
         return None
     if member.next_request_at and member.next_request_at > now:
         return None
@@ -170,7 +182,7 @@ def claim_item(batch_id: int, coordinator: str, member_id: int) -> tuple[int, st
     for candidate in candidates[:100]:
         # Do not repeatedly send a bad-format item to the same model while alternatives exist.
         alternatives = (
-            StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True)
+            _enabled_members()
             .exclude(pk__in=candidate.attempted_members)
             .filter(Q(cooldown_until__isnull=True) | Q(cooldown_until__lte=now))
         )
@@ -246,7 +258,12 @@ class RateLimitedProvider(AIProvider):
                     .first()
                 )
                 now = timezone.now()
-                if member is None or (member.cooldown_until and member.cooldown_until > now):
+                if (
+                    member is None
+                    or not member.profile.available
+                    or service_cooling(member.profile.service_id)
+                    or (member.cooldown_until and member.cooldown_until > now)
+                ):
                     raise AIProviderError("POOL_MODEL_UNAVAILABLE", "Model unavailable")
                 owned = StructuredPoolItem.objects.filter(
                     pk=self.claim[0], status="RUNNING", lease_token=self.claim[1], lease_until__gt=now
@@ -312,6 +329,8 @@ def finish_item(claim: tuple[int, str], member_id: int, run: AnalysisRun | None,
     else:
         code = error or (run.error_code if run else "POOL_ITEM_ERROR")
         item.error_code = code
+        if member:
+            mark_service_failed(member.profile.service_id, code)
         if code in QUALITY_ERRORS:
             item.quality_failures += 1
             if member_id not in item.attempted_members:
@@ -414,7 +433,7 @@ def refresh_batch(batch_id: int, token: str) -> str:
             values.update(status=batch.status, finished_at=timezone.now(), error_message="")
         elif not counts.get("RUNNING", 0):
             available = (
-                StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True)
+                _enabled_members()
                 .filter(Q(cooldown_until__isnull=True) | Q(cooldown_until__lte=timezone.now()))
                 .exists()
             )
@@ -458,7 +477,7 @@ def run_pool_batch(batch_id: int, *, slice_seconds: float = 60) -> dict[str, Any
                         break
                 else:
                     member_ids = list(
-                        StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True)
+                        _enabled_members()
                         .order_by("priority", "id")
                         .values_list("id", flat=True)
                     )
@@ -487,11 +506,11 @@ def run_pool_batch(batch_id: int, *, slice_seconds: float = 60) -> dict[str, Any
                     if status != AnalysisBatchStatus.RUNNING or not threaded:
                         break
                     ready = (
-                        StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True)
+                        _enabled_members()
                         .filter(Q(cooldown_until__isnull=True) | Q(cooldown_until__lte=timezone.now()))
-                        .exists()
+                        .values_list("profile__service_id", flat=True)
                     )
-                    if not ready or time.monotonic() >= deadline:
+                    if not any(not service_cooling(service_id) for service_id in ready) or time.monotonic() >= deadline:
                         break
                     time.sleep(1)
         status = refresh_batch(batch_id, token)
@@ -511,10 +530,10 @@ def member_status_rows() -> list[dict[str, Any]]:
         running = StructuredPoolItem.objects.filter(member=member, status="RUNNING", lease_until__gt=now).count()
         state = (
             "DISABLED"
-            if not member.profile.is_active
+            if not member.profile.available
             else (
                 "COOLDOWN"
-                if member.cooldown_until and member.cooldown_until > now
+                if service_cooling(member.profile.service_id) or (member.cooldown_until and member.cooldown_until > now)
                 else "RUNNING"
                 if running
                 else "AVAILABLE"

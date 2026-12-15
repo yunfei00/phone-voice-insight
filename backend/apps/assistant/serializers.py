@@ -1,3 +1,4 @@
+# ruff: noqa: RUF001
 from __future__ import annotations
 
 from typing import Any
@@ -7,13 +8,16 @@ from django.db import transaction
 from rest_framework import serializers
 
 from apps.accounts.models import AIProviderName
-from apps.assistant.models import AssistantConversation, AssistantMessage, AssistantModelProfile
+from apps.assistant.models import AIModelService, AssistantConversation, AssistantMessage, AssistantModelProfile
 from apps.assistant.security import validate_ai_endpoint
+from apps.assistant.service_catalog import automatic_display_name, sync_connection
 
 
 class AssistantModelProfileSerializer(serializers.ModelSerializer):
     name = serializers.CharField(required=False, allow_blank=True, max_length=80)
     api_key = serializers.CharField(write_only=True, required=False, allow_blank=False, trim_whitespace=True)
+    service_id = serializers.IntegerField(read_only=True, allow_null=True)
+    service_active = serializers.SerializerMethodField()
     api_key_configured = serializers.SerializerMethodField()
     api_key_masked = serializers.SerializerMethodField()
 
@@ -22,6 +26,9 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
         fields = (
             "id",
             "name",
+            "service_id",
+            "service_active",
+            "automatic_name",
             "provider",
             "base_url",
             "model",
@@ -38,6 +45,9 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
         )
         read_only_fields = ("id", "created_at", "updated_at")
 
+    def get_service_active(self, obj: AssistantModelProfile) -> bool:
+        return obj.service_id is None or obj.service.is_active
+
     def get_api_key_configured(self, obj: AssistantModelProfile) -> bool:
         return bool(obj.api_key_ciphertext)
 
@@ -52,7 +62,17 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
         has_key = bool(
             attrs.get("api_key") or (instance and instance.api_key_ciphertext) or self.context.get("duplicate_has_key")
         )
-        if provider == AIProviderName.FAKE:
+        service = instance.service if instance and instance.service_id else None
+        if service is not None:
+            if (
+                provider != service.provider
+                or base_url.rstrip("/") != service.base_url.rstrip("/")
+                or attrs.get("api_key")
+            ):
+                raise serializers.ValidationError({"base_url": "共享连接配置请在模型服务中修改。"})
+            if service.profiles.exclude(pk=instance.pk).filter(model=model).exists() and model != instance.model:
+                raise serializers.ValidationError({"model": "此服务已存在该模型。"})
+        elif provider == AIProviderName.FAKE:
             if not settings.DEBUG and not settings.AI_ALLOW_FAKE_PROVIDER:
                 raise serializers.ValidationError({"provider": "生产环境不允许使用测试 Provider。"})
         else:
@@ -68,6 +88,16 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
             attrs["name"] = str(attrs["name"]).strip() or model
         elif instance is None:
             attrs["name"] = model
+        if service is not None:
+            if attrs.get("automatic_name", instance.automatic_name):
+                attrs["name"] = automatic_display_name(service, model, exclude_id=instance.pk)
+            elif (
+                "name" in attrs
+                and AssistantModelProfile.objects.filter(user_id=instance.user_id, name=attrs["name"])
+                .exclude(pk=instance.pk)
+                .exists()
+            ):
+                raise serializers.ValidationError({"name": "显示名称已存在。"})
         return attrs
 
     @transaction.atomic
@@ -82,6 +112,9 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
     @transaction.atomic
     def update(self, instance: AssistantModelProfile, validated_data: dict[str, Any]) -> AssistantModelProfile:
         api_key = validated_data.pop("api_key", "")
+        if instance.service_id:
+            service = AIModelService.objects.select_for_update().get(pk=instance.service_id)
+            validated_data.update(sync_connection(service))
         for name, value in validated_data.items():
             setattr(instance, name, value)
         if api_key:

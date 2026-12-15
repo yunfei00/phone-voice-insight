@@ -39,6 +39,8 @@ import type {
   StructuredAggregates,
   AssistantConversation,
   AssistantMessage,
+  AIModelService,
+  AIModelServicePayload,
   AssistantModelList,
   AssistantModelPoolConfig,
   AssistantModelProfile,
@@ -901,6 +903,28 @@ export const selectStructuredModel = async (models: StructuredModelPoolConfig[])
 export const getStructuredModelPool = async (): Promise<{ models: StructuredModelPoolStatus[] }> =>
   (await apiClient.get<{ models: StructuredModelPoolStatus[] }>('/structured-batches/model-pool/'))
     .data
+
+export const getAIModelServices = async (): Promise<AIModelService[]> =>
+  (await apiClient.get<AIModelService[]>('/assistant/models/services/')).data
+
+export const saveAIModelService = async (
+  payload: AIModelServicePayload, id?: number,
+): Promise<AIModelService> =>
+  id
+    ? (await apiClient.patch<AIModelService>(`/assistant/models/services/${id}/`, payload)).data
+    : (await apiClient.post<AIModelService>('/assistant/models/services/', payload)).data
+
+export const deleteAIModelService = async (id: number): Promise<void> => {
+  await apiClient.delete(`/assistant/models/services/${id}/`)
+}
+
+export const getAIServiceModels = async (id: number): Promise<string[]> =>
+  (await apiClient.get<{ models: string[] }>(`/assistant/models/services/${id}/available-models/`)).data.models
+
+export const importAIServiceModels = async (
+  id: number, models: string[],
+): Promise<{ created: AssistantModelProfile[]; skipped: string[] }> =>
+  (await apiClient.post(`/assistant/models/services/${id}/import-models/`, { models })).data
 
 export const getAssistantModels = async (): Promise<AssistantModelList> =>
   (await apiClient.get<AssistantModelList>('/assistant/models/')).data

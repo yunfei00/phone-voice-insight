@@ -46,7 +46,7 @@ def get_structured_ai_provider(user: User) -> AIProvider:
     if selected is None or selected.profile is None:
         return get_user_ai_provider(user)
     profile = selected.profile
-    if not profile.is_active:
+    if not profile.available:
         raise AIProviderError("AI_NOT_CONFIGURED", "Selected structured analysis model is disabled")
     return get_ai_provider(
         AIProviderSettings(
