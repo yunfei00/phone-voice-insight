@@ -23,7 +23,7 @@ app.conf.beat_schedule = {
     },
     "reconcile-automatic-voice-pipeline": {
         "task": "reconcile_automatic_voice_pipeline",
-        "schedule": 300.0,
+        "schedule": 30.0,
     },
     "recover-stale-governance-ai-batches": {
         "task": "recover_stale_governance_ai_batches",
