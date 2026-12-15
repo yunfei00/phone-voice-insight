@@ -90,6 +90,8 @@ class AssistantProviderClient:
                     headers=self._headers(),
                     json=request,
                 ) as response:
+                    if response.status_code >= 300:
+                        response.read()
                     self._raise_for_status(response)
                     usage: dict[str, Any] = {}
                     finished = False
