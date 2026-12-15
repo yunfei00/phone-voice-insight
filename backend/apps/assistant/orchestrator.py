@@ -371,6 +371,7 @@ class AssistantOrchestrator:
                 usage = None
                 try:
                     attempt_deadline = self._activate(profile, len(self.profiles) - index, planning=False)
+
                     def attempt_cancelled(deadline: float = attempt_deadline) -> bool:
                         return self._cancelled() or time.monotonic() >= deadline
 
