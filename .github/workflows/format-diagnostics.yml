@@ -1,0 +1,52 @@
+name: Format diagnostics
+on:
+  push:
+    branches: [ci/format-diagnostics]
+permissions:
+  contents: read
+jobs:
+  frontend-format:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - name: Generate formatter patch
+        run: |
+          npx --no-install prettier --write src/api/index.ts src/components/AIServiceCatalog.vue src/components/CollectionVerificationError.vue src/layouts/MainLayout.vue src/utils/collectionErrors.ts src/views/AISettingsView.vue src/views/CollectionTasksView.vue src/views/ComparisonView.vue src/views/InsightReportsView.vue src/views/ProductsView.vue
+          git -c core.quotepath=false diff --no-color
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm run test
+      - run: npm run build
+  backend-diagnostics:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.2"
+          enable-cache: true
+      - run: uv python install 3.12
+      - run: uv sync --frozen
+      - name: Ruff diagnostics
+        run: |
+          uv run ruff check . ../collectors ../ai ../tools --fix
+          uv run ruff format . ../collectors ../ai ../tools
+          git -c core.quotepath=false diff --no-color
+      - run: uv run mypy . ../collectors ../ai ../tools
+      - run: uv run python manage.py makemigrations --check --dry-run
+        env:
+          DJANGO_SETTINGS_MODULE: config.settings.test
+      - run: uv run python manage.py check_structured_analysis_contract
+      - run: uv run pytest
