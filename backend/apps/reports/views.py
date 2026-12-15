@@ -71,7 +71,7 @@ class DashboardMetricEvidenceView(APIView):
             filtered_reviews,
             issue_aspects,
             parse_range,
-            valid_qualities,
+            valid_feedback_records,
         )
 
         allowed = {"raw_feedback", "valid_feedback", "ai_analyzed", "explicit_issue_feedback", "watch_issue_count"}
@@ -104,7 +104,7 @@ class DashboardMetricEvidenceView(APIView):
                 if metric == "raw_feedback":
                     qs = filtered_reviews(params)
                 elif metric == "valid_feedback":
-                    qs = filtered_reviews(params).filter(pk__in=valid_qualities(params).values("review_id"))
+                    qs = valid_feedback_records(params)
                 elif metric == "ai_analyzed":
                     qs = filtered_reviews(params).filter(pk__in=accepted_analyses(params).values("content_id"))
                 else:
