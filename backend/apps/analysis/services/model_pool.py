@@ -30,6 +30,7 @@ from apps.analysis.models import (
     StructuredManualDisposition,
     StructuredPoolItem,
     StructuredPoolMember,
+    StructuredPoolStatistics,
     StructuredRunStatus,
 )
 from apps.analysis.services.structured_engine import analyze_content
@@ -520,7 +521,21 @@ def run_pool_batch(batch_id: int, *, slice_seconds: float = 60) -> dict[str, Any
         )
 
 
-def member_status_rows() -> list[dict[str, Any]]:
+def statistics_reset_at() -> datetime | None:
+    return StructuredPoolStatistics.objects.filter(pk=1).values_list("reset_at", flat=True).first()
+
+
+@transaction.atomic
+def reset_model_statistics() -> datetime:
+    window, _ = StructuredPoolStatistics.objects.get_or_create(pk=1)
+    window = StructuredPoolStatistics.objects.select_for_update().get(pk=window.pk)
+    reset_at = timezone.now()
+    window.reset_at = reset_at
+    window.save(update_fields=("reset_at",))
+    return reset_at
+
+
+def member_status_rows(*, since: datetime | None = None) -> list[dict[str, Any]]:
     rows = []
     now = timezone.now()
     members = list(
@@ -530,14 +545,17 @@ def member_status_rows() -> list[dict[str, Any]]:
     )
     profile_ids = [member.profile_id for member in members]
     loaded = loaded_statuses([member.profile for member in members])
+    runs = AnalysisRun.objects.all()
+    if since is not None:
+        runs = runs.filter(started_at__gte=since)
     latest_failure = (
-        AnalysisRun.objects.filter(pool_profile_id=OuterRef("pool_profile_id"), status=StructuredRunStatus.FAILED)
+        runs.filter(pool_profile_id=OuterRef("pool_profile_id"), status=StructuredRunStatus.FAILED)
         .exclude(error_code__startswith="POOL_")
         .order_by("-pk")
     )
     counts = {
         row["pool_profile_id"]: row
-        for row in AnalysisRun.objects.filter(pool_profile_id__in=profile_ids)
+        for row in runs.filter(pool_profile_id__in=profile_ids)
         .order_by()
         .values("pool_profile_id")
         .annotate(
@@ -562,6 +580,7 @@ def member_status_rows() -> list[dict[str, Any]]:
     }
     for member in members:
         stats = counts.get(member.profile_id, {})
+        attempts = stats.get("successful_attempts", 0) + stats.get("failed_attempts", 0)
         running = StructuredPoolItem.objects.filter(member=member, status="RUNNING", lease_until__gt=now).count()
         state = (
             "DISABLED"
@@ -589,6 +608,7 @@ def member_status_rows() -> list[dict[str, Any]]:
                 "processed_count": stats.get("processed_count", 0),
                 "successful_attempts": stats.get("successful_attempts", 0),
                 "failed_attempts": stats.get("failed_attempts", 0),
+                "success_rate": round(100 * stats.get("successful_attempts", 0) / attempts, 1) if attempts else None,
                 "average_latency_ms": stats.get("average_latency_ms"),
                 "last_error_detail": stats.get("last_error_detail") or "",
                 "ollama_keep_alive": member.profile.effective_ollama_keep_alive
