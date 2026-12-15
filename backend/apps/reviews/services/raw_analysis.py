@@ -44,7 +44,9 @@ def ai_feedback_reviews() -> QuerySet[ReviewRecord]:
 
 def automatic_raw_candidates() -> QuerySet[ReviewRecord]:
     """Unfinished rows remain visible; exhausted attempts require an explicit retry."""
-    exhausted = StructuredPoolItem.objects.filter(status="FAILED").values("content_id")
+    exhausted = StructuredPoolItem.objects.filter(
+        status="FAILED", batch__corpus_version="raw-auto-v1"
+    ).values("content_id")
     failed = (
         AnalysisRun.objects.filter(status=StructuredRunStatus.FAILED, batch__corpus_version="raw-auto-v1")
         .values("content_id")
