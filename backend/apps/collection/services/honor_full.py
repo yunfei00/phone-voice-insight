@@ -268,17 +268,44 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
     )
     expected_pages = int(checkpoint.get("expected_topic_pages", 0))
     scanned_pages = int(checkpoint.get("scanned_topic_pages", 0))
-    verified = (
-        expected_pages > 0
-        and scanned_pages == expected_pages
-        and discovered == success + skipped + len(blocked)
-        and not failed_items
-        and pending == 0
-        and (not blocked or success + skipped > 0)
+    # Only isolated detail-fetch failures may be accepted after all retries.
+    # Never waive discovery gaps, pending work, unknown exceptions or a site-wide block.
+    failed_count = len(failed_items)
+    max_attempts = _config_int(task.source_target.config_json, "full_thread_max_attempts", 4, 5)
+    isolated_codes = {"HTTP_ERROR", "HTTP_5XX", "INVALID_THREAD_PAGE", "EMPTY_THREAD", "INVALID_CONTENT_TYPE"}
+    isolated_failures = all(
+        detail["attempts"] >= max_attempts
+        and (
+            str(detail["last_error"]).partition(":")[0] in isolated_codes
+            or (
+                str(detail["last_error"]).startswith("HTTP_STATUS:")
+                and any(f"(HTTP {code})" in str(detail["last_error"]) for code in (401, 404, 410))
+            )
+        )
+        for detail in failed_details
+    )
+    accessible_count = discovered - len(blocked)
+    exception_limit = min(20, accessible_count // 1000)
+    pages_complete = expected_pages > 0 and scanned_pages == expected_pages
+    accounted = discovered == success + skipped + len(blocked) + failed_count and pending == 0
+    strict_verified = pages_complete and accounted and not failed_items and (not blocked or success + skipped > 0)
+    tolerated = (
+        not checkpoint.get("historical_backfill")
+        and task.task_type == "FULL"
+        and pages_complete
+        and accounted
+        and success > 0
+        and 0 < failed_count <= exception_limit
+        and isolated_failures
     )
     if checkpoint.get("historical_backfill"):
-        verified = discovered > 0 and discovered == success + len(blocked) and pending == 0
+        strict_verified = discovered > 0 and discovered == success + len(blocked) and pending == 0
+    verified = strict_verified or tolerated
+    with_exceptions = verified and bool(blocked or failed_items)
     warnings: list[str] = []
+    if tolerated:
+        warnings.append(f"{failed_count} 个帖子重试后仍无法采集; 已记录待补采详情, 全量基线带例外通过。")
+
     if blocked:
         warnings.append(f"{len(blocked)} 个帖子因访问权限限制跳过；不影响本次可访问范围的采集成功状态。")  # noqa: RUF001
     if discrepancies:
@@ -291,7 +318,11 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
         "product_skipped_threads": skipped,
         "access_blocked_skipped_threads": len(blocked),
         "access_blocked_thread_details": blocked,
-        "accessible_scope_verified": verified,
+        "accessible_scope_verified": strict_verified,
+        "verification_outcome": "COMPLETED_WITH_EXCEPTIONS" if with_exceptions else "COMPLETE" if verified else "FAILED",
+        "accepted_unresolved_threads": failed_count if tolerated else 0,
+        "isolated_failure_limit": exception_limit,
+        "pending_thread_count": pending,
         "all_discovered_threads_accessible": not blocked and not failed_items and pending == 0,
         "thread_details_success": success,
         "fast_skipped_threads": task.discovered_threads.filter(listing_data__reused_existing=True).count(),
