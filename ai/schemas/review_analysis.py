@@ -46,7 +46,7 @@ class ContentType(StrEnum):
 class ReviewAnalysisInput(StrictSchema):
     review_id: str
     product_model: str
-    content: str = Field(min_length=1)
+    content: str
     title: str | None = None
     source: str
     record_type: str
