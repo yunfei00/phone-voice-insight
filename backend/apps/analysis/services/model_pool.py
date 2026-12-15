@@ -316,7 +316,11 @@ def finish_item(claim: tuple[int, str], member_id: int, run: AnalysisRun | None,
             item.quality_failures += 1
             if member_id not in item.attempted_members:
                 item.attempted_members = [*item.attempted_members, member_id]
-            item.status = "FAILED" if item.quality_failures >= MAX_QUALITY_FAILURES else "PENDING"
+            enabled_members = set(
+                StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True).values_list("pk", flat=True)
+            )
+            exhausted = enabled_members.issubset(set(item.attempted_members))
+            item.status = "FAILED" if item.quality_failures >= MAX_QUALITY_FAILURES and exhausted else "PENDING"
         else:
             # Connection, credentials, quota, timeout and configuration failures do not spend the item's quality budget.
             item.status = "PENDING"
