@@ -1,8 +1,9 @@
+from urllib.parse import urlsplit
+
 import django.core.validators
 import django.db.models.deletion
 from django.conf import settings
 from django.db import migrations, models
-from urllib.parse import urlsplit
 
 
 def group_existing_profiles(apps, schema_editor):
@@ -49,16 +50,16 @@ class Migration(migrations.Migration):
             name="AIModelService",
             fields=[
                 ("id", models.BigAutoField(auto_created=True, primary_key=True, serialize=False, verbose_name="ID")),
-                ("created_at", models.DateTimeField(auto_now_add=True)),
-                ("updated_at", models.DateTimeField(auto_now=True)),
+                ("created_at", models.DateTimeField("创建时间", auto_now_add=True)),
+                ("updated_at", models.DateTimeField("更新时间", auto_now=True)),
                 ("name", models.CharField(max_length=80)),
-                ("provider", models.CharField(choices=[("openai_compatible", "OpenAI 兼容"), ("ollama", "Ollama"), ("fake", "Fake")], max_length=30)),
+                ("provider", models.CharField(choices=[("openai_compatible", "OpenAI 兼容接口"), ("ollama", "本地 Ollama"), ("fake", "测试 Provider")], max_length=30)),
                 ("base_url", models.URLField(blank=True, max_length=500)),
                 ("api_key_ciphertext", models.TextField(blank=True)),
                 ("api_key_last4", models.CharField(blank=True, max_length=4)),
                 ("name_prefix", models.CharField(blank=True, max_length=60)),
                 ("is_active", models.BooleanField(default=True)),
-                ("thinking_mode", models.CharField(blank=True, choices=[("", "默认"), ("enabled", "启用"), ("disabled", "禁用")], max_length=10)),
+                ("thinking_mode", models.CharField(blank=True, choices=[("", "跟随模型默认"), ("enabled", "启用"), ("disabled", "禁用")], max_length=10)),
                 ("temperature", models.DecimalField(decimal_places=2, default=0, max_digits=3, validators=[django.core.validators.MinValueValidator(0), django.core.validators.MaxValueValidator(2)])),
                 ("timeout_seconds", models.PositiveSmallIntegerField(default=60, validators=[django.core.validators.MinValueValidator(10), django.core.validators.MaxValueValidator(300)])),
                 ("max_output_tokens", models.PositiveIntegerField(default=1500, validators=[django.core.validators.MinValueValidator(128), django.core.validators.MaxValueValidator(32768)])),
