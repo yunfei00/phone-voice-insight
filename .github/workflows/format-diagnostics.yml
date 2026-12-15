@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b6bee50026505caebb19d8dcc42609f1aec80db3
+          ref: d1169f0ce2290c876b45f363440e9df6653c7025
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -22,7 +22,7 @@ jobs:
       - run: npm ci
       - name: Generate formatter patch
         run: |
-          npx --no-install prettier --write src/api/index.ts src/components/AIServiceCatalog.vue src/components/CollectionVerificationError.vue src/layouts/MainLayout.vue src/utils/collectionErrors.ts src/views/AISettingsView.vue src/views/CollectionTasksView.vue src/views/ComparisonView.vue src/views/InsightReportsView.vue src/views/ProductsView.vue
+          npx --no-install prettier --write src/api/index.ts src/views/StructuredAnalysisView.vue tests/structured-analysis-view.spec.ts
           git -c core.quotepath=false diff --no-color
       - run: npm run lint
       - run: npm run typecheck
@@ -36,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: b6bee50026505caebb19d8dcc42609f1aec80db3
+          ref: d1169f0ce2290c876b45f363440e9df6653c7025
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.11.2"
