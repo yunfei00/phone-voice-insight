@@ -47,6 +47,12 @@ SUCCESS_RUNS = (StructuredRunStatus.SUCCEEDED, StructuredRunStatus.REVIEW_REQUIR
 QUALITY_ERRORS = {"STRUCTURED_VALIDATION_FAILED", "AI_EMPTY_RESPONSE", "POOL_ITEM_ERROR"}
 
 
+def _enabled_members():  # type: ignore[no-untyped-def]
+    return StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True).exclude(
+        profile__service_id__in=AIModelService.objects.filter(is_active=False).values("pk")
+    )
+
+
 def pool_configured() -> bool:
     return (
         StructuredPoolMember.objects.filter(enabled=True).exists()
@@ -176,9 +182,7 @@ def claim_item(batch_id: int, coordinator: str, member_id: int) -> tuple[int, st
     for candidate in candidates[:100]:
         # Do not repeatedly send a bad-format item to the same model while alternatives exist.
         alternatives = (
-            StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True).exclude(
-                    profile__service_id__in=AIModelService.objects.filter(is_active=False).values("pk")
-                )
+            _enabled_members()
             .exclude(pk__in=candidate.attempted_members)
             .filter(Q(cooldown_until__isnull=True) | Q(cooldown_until__lte=now))
         )
@@ -429,9 +433,7 @@ def refresh_batch(batch_id: int, token: str) -> str:
             values.update(status=batch.status, finished_at=timezone.now(), error_message="")
         elif not counts.get("RUNNING", 0):
             available = (
-                StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True).exclude(
-                    profile__service_id__in=AIModelService.objects.filter(is_active=False).values("pk")
-                )
+                _enabled_members()
                 .filter(Q(cooldown_until__isnull=True) | Q(cooldown_until__lte=timezone.now()))
                 .exists()
             )
@@ -475,9 +477,7 @@ def run_pool_batch(batch_id: int, *, slice_seconds: float = 60) -> dict[str, Any
                         break
                 else:
                     member_ids = list(
-                        StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True).exclude(
-                    profile__service_id__in=AIModelService.objects.filter(is_active=False).values("pk")
-                )
+                        _enabled_members()
                         .order_by("priority", "id")
                         .values_list("id", flat=True)
                     )
@@ -506,13 +506,11 @@ def run_pool_batch(batch_id: int, *, slice_seconds: float = 60) -> dict[str, Any
                     if status != AnalysisBatchStatus.RUNNING or not threaded:
                         break
                     ready = (
-                        StructuredPoolMember.objects.filter(enabled=True, profile__is_active=True).exclude(
-                    profile__service_id__in=AIModelService.objects.filter(is_active=False).values("pk")
-                )
+                        _enabled_members()
                         .filter(Q(cooldown_until__isnull=True) | Q(cooldown_until__lte=timezone.now()))
-                        .exists()
+                        .values_list("profile__service_id", flat=True)
                     )
-                    if not ready or time.monotonic() >= deadline:
+                    if not any(not service_cooling(service_id) for service_id in ready) or time.monotonic() >= deadline:
                         break
                     time.sleep(1)
         status = refresh_batch(batch_id, token)
