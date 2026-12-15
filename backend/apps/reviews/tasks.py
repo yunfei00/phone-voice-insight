@@ -6,12 +6,11 @@ import logging
 from typing import Any
 
 from celery import shared_task
-from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
 from apps.accounts.ai_service import get_user_ai_provider
-from apps.reviews.models import GovernanceAIBatch, GovernanceAIReview, GovernanceTask, ReviewQuality, ReviewRecord
+from apps.reviews.models import GovernanceAIBatch, GovernanceAIReview, GovernanceTask, ReviewRecord
 from apps.reviews.services.ai_governance import review_quality_with_ai
 from apps.reviews.services.governance_pipeline import GovernanceProcessor, process_reviews
 
@@ -300,43 +299,16 @@ def reconcile_automatic_voice_pipeline() -> dict[str, int | str]:
 
     if not automation_is_enabled():
         return {"status": "disabled", "queued": 0}
-    # Reconcile unfinished governance and AI failures with a bounded retry
-    # budget. Do not requeue terminal AI decisions or exhausted failures.
-    from django.db.models import Count, Q
+    from apps.analysis.services.raw_workbench import active_batches, automatic_candidates
 
-    ungoverned = list(
-        ReviewRecord.objects.filter(quality__isnull=True).values_list("product_id", "source_id").distinct()[:20]
-    )
-    terminal = (
-        GovernanceAIReview.Status.ACCEPTED,
-        GovernanceAIReview.Status.REJECTED,
-        GovernanceAIReview.Status.UNCERTAIN,
-        GovernanceAIReview.Status.SUCCEEDED,
-        GovernanceAIReview.Status.REVIEW_REQUIRED,
-    )
-    ai_pending = (
-        ReviewQuality.objects.filter(eligible_for_ai=True)
-        .exclude(ai_reviews__status__in=terminal)
-        .annotate(
-            error_attempts=Count(
-                "ai_reviews",
-                filter=Q(ai_reviews__status__in=(GovernanceAIReview.Status.ERROR, GovernanceAIReview.Status.FAILED)),
-            )
-        )
-        .filter(error_attempts__lt=settings.AI_AUTOMATION_MAX_ATTEMPTS)
-        .values_list("review__product_id", "review__source_id")
-        .distinct()[:20]
-    )
-    pairs = list(dict.fromkeys([*ungoverned, *list(ai_pending)]))[:20]
-    queued = 0
-    failed = 0
-    for product_id, source_id in pairs:
-        try:
-            run_automatic_voice_pipeline.delay(product_id, source_id)
-            queued += 1
-        except Exception:
-            logger.exception(
-                "automatic_pipeline_reconcile_dispatch_failed product_id=%s source_id=%s", product_id, source_id
-            )
-            failed += 1
-    return {"status": "partial" if failed else "queued", "queued": queued, "dispatch_failed": failed}
+    if active_batches().exists():
+        return {"status": "active", "queued": 0}
+    first = automatic_candidates().order_by("pk").values_list("product_id", "source_id").first()
+    if first is None:
+        return {"status": "complete", "queued": 0}
+    try:
+        run_automatic_voice_pipeline.delay(*first)
+    except Exception:
+        logger.exception("automatic_pipeline_reconcile_dispatch_failed")
+        return {"status": "partial", "queued": 0, "dispatch_failed": 1}
+    return {"status": "queued", "queued": 1, "dispatch_failed": 0}

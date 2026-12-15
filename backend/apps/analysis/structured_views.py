@@ -31,6 +31,7 @@ from apps.analysis.models import (
     StructuredRunStatus,
 )
 from apps.analysis.services.model_pool import member_status_rows, pool_configured, prepare_pool_batch
+from apps.analysis.services.raw_workbench import enqueue_raw_batches, raw_progress
 from apps.analysis.structured_serializers import (
     AnalysisRunSerializer,
     OpinionAspectSerializer,
@@ -46,7 +47,7 @@ from apps.analysis.tasks import (
 )
 from apps.products.models import Product
 from apps.reviews.models import ReviewRecord
-from apps.reviews.services.final_corpus import final_corpus_reviews
+from apps.reviews.services.final_corpus import final_corpus_reviews, published_feedback_reviews
 from apps.sources.models import DataSource
 
 
@@ -308,6 +309,8 @@ class StructuredBatchViewSet(ViewSet):
         )
         if product_id := request.query_params.get("product"):
             queryset = queryset.filter(product_id=int(product_id))
+        if brand_id := request.query_params.get("brand"):
+            queryset = queryset.filter(product__brand_id=int(brand_id))
         if source_id := request.query_params.get("source"):
             queryset = queryset.filter(source_id=int(source_id))
         page = max(int(request.query_params.get("page", 1)), 1)
@@ -430,6 +433,38 @@ class StructuredBatchViewSet(ViewSet):
     @action(detail=False, methods=("get",), url_path="model-pool")
     def model_pool(self, _request: Request) -> Response:
         return Response({"models": member_status_rows()})
+
+    @staticmethod
+    def _raw_scope(values: Any) -> tuple[int | None, int | None]:
+        from rest_framework.exceptions import ValidationError
+
+        result: list[int | None] = []
+        for field in ("product_id", "brand_id"):
+            value = values.get(field)
+            if value is None or value == "":
+                result.append(None)
+                continue
+            try:
+                parsed = int(str(value))
+                if parsed <= 0:
+                    raise ValueError
+            except (ValueError, TypeError) as exc:
+                raise ValidationError({field: "无效的分析范围"}) from exc
+            result.append(parsed)
+        return result[0], result[1]
+
+    @action(detail=False, methods=("get",), url_path="raw-progress")
+    def raw_workbench_progress(self, request: Request) -> Response:
+        product_id, brand_id = self._raw_scope(request.query_params)
+        return Response(raw_progress(product_id, brand_id))
+
+    @action(detail=False, methods=("post",), url_path="start-raw")
+    def start_raw(self, request: Request) -> Response:
+        product_id, brand_id = self._raw_scope(request.data)
+        result = enqueue_raw_batches(cast(User, request.user).pk, product_id=product_id, brand_id=brand_id)
+        if result.get("error_code"):
+            return Response(result, status=400 if result["error_code"] == "AI_NOT_CONFIGURED" else 409)
+        return Response(result, status=202 if result["queued"] else 200)
 
     @action(detail=False, methods=("get",), url_path="progress")
     def progress(self, request: Request) -> Response:
@@ -608,7 +643,7 @@ class StructuredBatchViewSet(ViewSet):
                 batch.status = AnalysisBatchStatus.CANCELLED
                 batch.finished_at = timezone.now()
                 batch.save(update_fields=("status", "finished_at", "updated_at"))
-            if batch.corpus_version == "structured-reclass-v2":
+            if batch.corpus_version == "structured-reclass-v2" or batch.corpus_version.startswith("raw-"):
                 # Preserve the batch-to-run link used by the reclassification
                 # progress query; hide only the task-center history row.
                 if not batch.error_message.startswith("HISTORY_HIDDEN:"):
@@ -732,6 +767,8 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
         params = self.request.query_params
         if value := params.get("product"):
             queryset = queryset.filter(content__product_id=int(value))
+        if value := params.get("brand"):
+            queryset = queryset.filter(content__product__brand_id=int(value))
         if value := params.get("source"):
             queryset = queryset.filter(content__source_id=int(value))
         if value := params.get("aspect_code"):
@@ -785,7 +822,7 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
             run__status=StructuredRunStatus.SUCCEEDED,
             schema_valid=True,
             review_required=False,
-            content_id__in=final_corpus_reviews().values("pk"),
+            content_id__in=published_feedback_reviews().values("pk"),
         )
         analyses = analyses.filter(content__product__is_active=True, content__product__show_in_dashboard=True)
         if product := request.query_params.get("product"):
@@ -866,6 +903,9 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
         if product_id := request.query_params.get("product"):
             runs = runs.filter(content__product_id=int(product_id))
             analyses = analyses.filter(content__product_id=int(product_id))
+        if brand_id := request.query_params.get("brand"):
+            runs = runs.filter(content__product__brand_id=int(brand_id))
+            analyses = analyses.filter(content__product__brand_id=int(brand_id))
         if source_id := request.query_params.get("source"):
             runs = runs.filter(content__source_id=int(source_id))
             analyses = analyses.filter(content__source_id=int(source_id))
@@ -900,6 +940,7 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
                 "review_required": StructuredManualDisposition.objects.filter(
                     status__in=("IN_REVIEW", "SUBMITTED"),
                     **({"content__product_id": int(product_id)} if product_id else {}),
+                    **({"content__product__brand_id": int(brand_id)} if brand_id else {}),
                     **({"content__source_id": int(source_id)} if source_id else {}),
                 ).count(),
                 "human_evaluation_status": "NOT_EVALUATED",
@@ -917,7 +958,7 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
             run__status=StructuredRunStatus.SUCCEEDED,
             schema_valid=True,
             review_required=False,
-            content_id__in=final_corpus_reviews().values("pk"),
+            content_id__in=published_feedback_reviews().values("pk"),
         )
         aspects = OpinionAspect.objects.filter(analysis__in=analyses)
         by_domain = list(aspects.values("aspect_code").annotate(count=Count("id")).order_by("-count"))

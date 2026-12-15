@@ -4,6 +4,8 @@ import pytest
 from django.utils import timezone
 
 from apps.accounts.models import AIProviderName, UserAIConfiguration, UserProfile, UserRole
+from apps.analysis.models import AnalysisBatch, StructuredPoolItem, StructuredPoolMember
+from apps.assistant.models import AssistantModelProfile
 from apps.reviews.models import ContentPurpose, GovernanceAIReview, ReviewQuality, ReviewRecord
 from apps.reviews.services.automatic_pipeline import _govern_new_records, run_automatic_pipeline
 
@@ -41,7 +43,7 @@ def test_automatic_pipeline_is_disabled_by_environment(product: Any, settings: A
 
 
 @pytest.mark.django_db
-def test_automatic_pipeline_queues_only_accepted_content(
+def test_automatic_pipeline_queues_all_raw_content(
     product: Any,
     source: Any,
     source_target: Any,
@@ -65,47 +67,43 @@ def test_automatic_pipeline_queues_only_accepted_content(
     settings.AI_AUTOMATION_REQUESTS_PER_MINUTE = 6
     settings.AI_ALLOW_FAKE_PROVIDER = True
 
-    def accept(quality_id: int, provider: object, *, force: bool = False) -> GovernanceAIReview:
-        del provider, force
-        return GovernanceAIReview.objects.create(
-            quality_id=quality_id,
-            status=GovernanceAIReview.Status.ACCEPTED,
-            rule_eligible=True,
-            ai_eligible=True,
-            confidence=0.95,
-            reason="明确续航反馈",
-            evidence="掉电百分之二十",
-            input_hash="automatic-input-hash",
-            prompt_tokens=10,
-            completion_tokens=5,
-            reviewed_at=timezone.now(),
-            attempt_count=1,
-        )
-
-    queued: list[tuple[int, list[int]]] = []
-
-    class Result:
-        id = "structured-job"
-
-    def enqueue(batch_id: int, content_ids: list[int], **kwargs: object) -> Result:
-        del kwargs
-        queued.append((batch_id, content_ids))
-        return Result()
-
-    monkeypatch.setattr("apps.reviews.tasks.review_quality_with_ai", accept)
-    monkeypatch.setattr(
-        "apps.reviews.services.automatic_pipeline.run_structured_analysis_batch_task.delay",
-        enqueue,
+    profile = AssistantModelProfile.objects.create(
+        user=user, name="Fake analysis", provider="fake", model="fake-structured-v1"
     )
+    StructuredPoolMember.objects.create(profile=profile)
+    quality.eligible_for_ai = False
+    quality.save(update_fields=("eligible_for_ai",))
+    ungoverned = ReviewRecord.objects.create(
+        source=source,
+        source_target=source_target,
+        product=product,
+        external_id="ungoverned",
+        record_type="REPLY",
+        content="我也是",
+        content_hash="ungoverned-hash",
+        collected_at=timezone.now(),
+    )
+    queued: list[int] = []
+
+    def enqueue(batch_id: int) -> None:
+        queued.append(batch_id)
+
+    monkeypatch.setattr("apps.analysis.tasks.run_structured_pool_cycle.delay", enqueue)
 
     result = run_automatic_pipeline(product.id, source.id)
 
     assert result.status == "STRUCTURED_QUEUED", result
-    assert result.accepted == 1
-    assert result.ai_items == 1
-    assert result.prompt_tokens == 10
-    assert result.completion_tokens == 5
-    assert queued == [(result.structured_batch_id, [quality.review_id])]
+    assert result.structured_batch_id is not None
+    batch = AnalysisBatch.objects.get(pk=result.structured_batch_id)
+    assert batch.corpus_version == "raw-auto-v1"
+    assert set(StructuredPoolItem.objects.filter(batch=batch).values_list("content_id", flat=True)) == {
+        quality.review_id,
+        ungoverned.pk,
+    }
+    assert not GovernanceAIReview.objects.exists()
+    assert queued == [batch.pk]
+    assert run_automatic_pipeline(product.pk).status == "ANALYSIS_ALREADY_RUNNING"
+    assert len(queued) == 1
 
 
 @pytest.mark.django_db
