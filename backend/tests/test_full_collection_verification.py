@@ -241,6 +241,12 @@ def test_unresolved_thread_fails_verification_but_keeps_collected_data(
     assert task.status == CollectionStatus.FAILED
     assert not task.completion_verified
     assert task.verification_report["unresolved_thread_ids"] == ["2"]
+    details = task.verification_report["unresolved_thread_details"]
+    assert len(details) == 1
+    assert details[0]["thread_id"] == "2"
+    assert details[0]["thread_url"] == "https://club.honor.com/cn/thread-2-1-1.html"
+    assert details[0]["title"] == "荣耀Power2 帖子 2"
+    assert details[0]["last_error"]
     assert ReviewRecord.objects.filter(external_id="thread:1").exists()
 
 
