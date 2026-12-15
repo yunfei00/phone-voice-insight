@@ -939,8 +939,31 @@ export interface OperationsStatus {
 
 export type AssistantProvider = 'openai_compatible' | 'ollama' | 'fake'
 
+export interface AIModelServicePayload {
+  name: string
+  provider: AssistantProvider
+  base_url: string
+  api_key?: string
+  name_prefix: string
+  is_active: boolean
+  thinking_mode: '' | 'enabled' | 'disabled'
+  temperature: number
+  timeout_seconds: number
+  max_output_tokens: number
+}
+
+export interface AIModelService extends Omit<AIModelServicePayload, 'temperature' | 'api_key'> {
+  id: number
+  temperature: string
+  api_key_masked: string
+  model_count: number
+}
+
 export interface AssistantModelProfile {
   id: number
+  service_id?: number | null
+  service_active?: boolean
+  automatic_name?: boolean
   name: string
   provider: AssistantProvider
   base_url: string
@@ -958,6 +981,7 @@ export interface AssistantModelProfile {
 
 export interface AssistantModelProfilePayload {
   name: string
+  automatic_name?: boolean
   provider: AssistantProvider
   base_url: string
   model: string
