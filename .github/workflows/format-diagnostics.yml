@@ -13,7 +13,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: c509e9efbc19d58f1671db1fc5a264d89baaa780
+          ref: 6ead6aa00a5a03eb5045aa71fb8873cf70112dfe
       - uses: actions/setup-node@v4
         with:
           node-version: 22
@@ -22,8 +22,7 @@ jobs:
       - run: npm ci
       - name: Generate formatter patch
         run: |
-          npx --no-install prettier --write src/api/index.ts
-          npx --no-install prettier --write src/api/index.ts
+          npx --no-install prettier --write src/types/api.ts src/views/AISettingsView.vue src/components/AIServiceCatalog.vue src/components/StructuredModelPoolStatus.vue
           git -c core.quotepath=false diff --no-color
       - run: npm run lint
       - run: npm run typecheck
@@ -37,7 +36,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: c509e9efbc19d58f1671db1fc5a264d89baaa780
+          ref: 6ead6aa00a5a03eb5045aa71fb8873cf70112dfe
       - uses: astral-sh/setup-uv@v6
         with:
           version: "0.11.2"
