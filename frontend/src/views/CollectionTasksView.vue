@@ -369,7 +369,36 @@ function formatTime(value: string | null): string {
   }).format(new Date(value))
 }
 
+function hasFullExceptions(task: CollectionTask): boolean {
+  return (
+    task.status === 'SUCCESS' &&
+    (task.verification_report?.verification_outcome === 'COMPLETED_WITH_EXCEPTIONS' ||
+      Number(task.verification_report?.access_blocked_skipped_threads || 0) > 0)
+  )
+}
+
+function baselineExceptionCount(target: CollectionTargetState): number {
+  return (
+    (target.full_exception_summary?.blocked_count || 0) +
+    (target.full_exception_summary?.unresolved_count || 0)
+  )
+}
+
+function baselineExceptionThreads(target: CollectionTargetState) {
+  const summary = target.full_exception_summary
+  return summary
+    ? failedThreads('', {
+        unresolved_thread_ids: summary.unresolved_thread_ids,
+        unresolved_thread_details: [
+          ...(summary.unresolved_thread_details || []),
+          ...(summary.access_blocked_thread_details || []),
+        ],
+      })
+    : []
+}
+
 function baselineText(target: CollectionTargetState): string {
+  if (target.full_verified && baselineExceptionCount(target)) return '全量基线已完成（有例外）'
   if (target.full_verified) return '全量完整性验证通过'
   if (target.has_historical_data) return '已有历史数据，待完整性验证'
   return '尚未完成全量初始化'
@@ -460,7 +489,11 @@ const checkpointLabels: Record<string, string> = {
   product_skipped_threads: '跳过的非目标产品帖子数',
   access_blocked_skipped_threads: '访问受限跳过数',
   access_blocked_thread_details: '访问受限帖子详情',
-  accessible_scope_verified: '可访问范围已验证',
+  accessible_scope_verified: '可访问范围严格验证',
+  verification_outcome: '校验结果',
+  accepted_unresolved_threads: '容错接受的待补采帖子',
+  isolated_failure_limit: '单帖异常容错上限',
+  pending_thread_count: '未执行帖子数',
   all_discovered_threads_accessible: '全部发现帖子均可访问',
   thread_details_success: '详情成功数',
   thread_details_failed: '详情失败数',
@@ -843,6 +876,27 @@ onUnmounted(stopPolling)
         />
         <template v-if="state">
           <p>{{ baselineText(state) }} · {{ currentStatus(state) }}</p>
+          <el-alert
+            v-if="baselineExceptionCount(state)"
+            type="warning"
+            :closable="false"
+            class="target-error"
+          >
+            <p>全量完成 · {{ state.full_exception_summary?.blocked_count || 0 }} 帖访问受限，
+              {{ state.full_exception_summary?.unresolved_count || 0 }} 帖待补采</p>
+            <div class="thread-detail">
+              <a
+                v-for="thread in baselineExceptionThreads(state)"
+                :key="thread.id"
+                :href="thread.url"
+                :title="thread.reason"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="exception-link"
+              >{{ thread.title || `帖子 ${thread.id}` }}</a>
+            </div>
+            <el-button link type="primary" @click="openHistory(state)">查看完整失败详情</el-button>
+          </el-alert>
           <div v-if="state.active_task && activeTask(state)" class="live-progress">
             <strong>{{ collectionPhase(activeTask(state)!) }}</strong>
             <el-progress
@@ -1161,6 +1215,28 @@ onUnmounted(stopPolling)
             >
           </div>
 
+          <el-alert
+            v-if="baselineExceptionCount(target)"
+            type="warning"
+            :closable="false"
+            class="target-error"
+          >
+            <p>全量完成 · {{ target.full_exception_summary?.blocked_count || 0 }} 帖访问受限，
+              {{ target.full_exception_summary?.unresolved_count || 0 }} 帖待补采</p>
+            <div class="thread-detail">
+              <a
+                v-for="thread in baselineExceptionThreads(target)"
+                :key="thread.id"
+                :href="thread.url"
+                :title="thread.reason"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="exception-link"
+              >{{ thread.title || `帖子 ${thread.id}` }}</a>
+            </div>
+            <el-button link type="primary" @click="openHistory(target)">查看完整失败详情</el-button>
+          </el-alert>
+
           <div class="facts">
             <div>
               <span>自动增量</span>
@@ -1307,9 +1383,11 @@ onUnmounted(stopPolling)
           }}</template>
         </el-table-column>
         <el-table-column prop="task_type" label="类型" width="110" />
-        <el-table-column label="状态" width="100">
+        <el-table-column label="状态" width="140">
           <template #default="{ row }: { row: CollectionTask }">
-            <el-tag :type="statusType[row.status]">{{ row.status }}</el-tag>
+            <el-tag :type="hasFullExceptions(row) ? 'warning' : statusType[row.status]">
+              {{ hasFullExceptions(row) ? '完成（有例外）' : row.status }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="开始" min-width="135">
@@ -1324,7 +1402,7 @@ onUnmounted(stopPolling)
         </el-table-column>
         <el-table-column label="完整性" width="100">
           <template #default="{ row }: { row: CollectionTask }">
-            {{ row.task_type === 'FULL' ? (row.completion_verified ? '通过' : '未通过') : '—' }}
+            {{ row.task_type === 'FULL' ? (hasFullExceptions(row) ? '有例外' : row.completion_verified ? '通过' : '未通过') : '—' }}
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">
@@ -1372,7 +1450,7 @@ onUnmounted(stopPolling)
         <el-descriptions-item label="任务">#{{ selectedTask.id }}</el-descriptions-item>
         <el-descriptions-item label="触发 / 类型 / 状态">
           {{ triggerLabels[selectedTask.trigger_type] }} / {{ selectedTask.task_type }} /
-          {{ selectedTask.status }}
+          {{ hasFullExceptions(selectedTask) ? '完成（有例外）' : selectedTask.status }}
         </el-descriptions-item>
         <el-descriptions-item label="执行阶段">{{
           collectionPhase(selectedTask)
@@ -1466,6 +1544,12 @@ onUnmounted(stopPolling)
   color: var(--el-text-color-secondary);
 }
 
+.exception-link {
+  display: inline-block;
+  margin-right: 12px;
+  color: var(--el-color-primary);
+  text-decoration: underline;
+}
 .thread-detail {
   padding: 6px 0;
   overflow-wrap: anywhere;
