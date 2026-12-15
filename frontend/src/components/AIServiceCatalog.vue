@@ -160,7 +160,7 @@ onMounted(load)
       <div class="service-list">
         <button v-for="service in filteredServices" :key="service.id" class="service-row"
           :class="{ active: service.id === selectedId }" @click="choose(service)">
-          <strong>{{ service.name }}</strong><span>{{ service.model_count }} 个模型 · {{ service.is_active ? '启用' : '停用' }}</span>
+          <strong>{{ service.name }}</strong><span>{{ profiles.filter((profile) => profile.service_id === service.id).length }} 个模型 · {{ service.is_active ? '启用' : '停用' }}</span>
         </button>
         <el-empty v-if="!filteredServices.length" :image-size="48" description="暂无模型服务" />
       </div>
@@ -179,7 +179,7 @@ onMounted(load)
         <div class="service-grid">
           <el-form-item label="服务名称"><el-input v-model="form.name" maxlength="80" /></el-form-item>
           <el-form-item label="模型名称前缀（选填）"><el-input v-model="form.name_prefix" maxlength="60" placeholder="例如 5090" /></el-form-item>
-          <el-form-item label="接口类型"><el-select v-model="form.provider" :disabled="Boolean(selectedService?.model_count)">
+          <el-form-item label="接口类型"><el-select v-model="form.provider" :disabled="Boolean(models.length)">
             <el-option label="OpenAI 兼容" value="openai_compatible" /><el-option label="Ollama" value="ollama" />
           </el-select></el-form-item>
           <el-form-item label="API 地址"><el-input v-model="form.base_url" placeholder="http://192.168.x.x:11434" /></el-form-item>
@@ -197,7 +197,7 @@ onMounted(load)
           </div>
         </el-collapse-item></el-collapse>
         <div class="catalog-header"><el-button type="primary" :loading="saving" @click="save">保存服务</el-button>
-          <el-button v-if="selectedService" :disabled="Boolean(selectedService.model_count)" type="danger" plain @click="remove">删除空服务</el-button></div>
+          <el-button v-if="selectedService" :disabled="Boolean(models.length)" type="danger" plain @click="remove">删除空服务</el-button></div>
       </el-form>
       <el-divider />
       <div class="catalog-header"><h3>服务下的模型 · {{ models.length }}</h3><el-button type="primary" :disabled="!selectedId" @click="openImport">批量添加模型</el-button></div>
