@@ -119,7 +119,9 @@ def enqueue_raw_batches(
             batch_ids: list[int] = []
             count = 0
             for product, source in list(pairs):
-                selection = records.filter(product_id=product, source_id=source).order_by("pk").values_list("pk", flat=True)
+                selection = (
+                    records.filter(product_id=product, source_id=source).order_by("pk").values_list("pk", flat=True)
+                )
                 ids = list(selection[:100] if automatic else selection)
                 if not ids:
                     continue
