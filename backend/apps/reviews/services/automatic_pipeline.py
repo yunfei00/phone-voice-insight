@@ -1,4 +1,4 @@
-"""Bounded, idempotent governance -> AI decision -> structured analysis pipeline."""
+"""Bounded raw feedback -> structured AI pipeline; legacy manual governance is retained."""
 
 from __future__ import annotations
 
@@ -6,24 +6,22 @@ from dataclasses import asdict, dataclass
 
 from django.conf import settings
 from django.db import transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from apps.accounts.models import UserAIConfiguration, UserRole
-from apps.analysis.models import AnalysisBatch, AnalysisRun
-from apps.analysis.services.model_pool import prepare_pool_batch
+from apps.analysis.models import AnalysisBatch, AnalysisBatchStatus, AnalysisRun
+from apps.analysis.services.model_pool import pool_configured, prepare_pool_batch
 from apps.analysis.tasks import run_structured_analysis_batch_task
 from apps.products.models import Product
 from apps.reviews.models import (
-    GovernanceAIBatch,
     GovernanceAIReview,
     GovernanceTask,
-    ReviewQuality,
     VoiceAutomationSetting,
 )
 from apps.reviews.services.governance_selection import governance_selection
-from apps.reviews.tasks import process_governance_ai_batch, process_governance_batch
-from apps.sources.models import DataSource
+from apps.reviews.services.raw_analysis import automatic_raw_candidates
+from apps.reviews.tasks import process_governance_batch
 
 
 @dataclass(frozen=True)
@@ -104,27 +102,6 @@ def _govern_new_records(product: Product, source_id: int | None, owner_id: int) 
     return task
 
 
-def _ai_candidates(product_id: int, source_id: int | None) -> list[int]:
-    terminal = (
-        GovernanceAIReview.Status.ACCEPTED,
-        GovernanceAIReview.Status.REJECTED,
-        GovernanceAIReview.Status.UNCERTAIN,
-        GovernanceAIReview.Status.SUCCEEDED,
-        GovernanceAIReview.Status.REVIEW_REQUIRED,
-    )
-    queryset = ReviewQuality.objects.filter(
-        review__product_id=product_id,
-        eligible_for_ai=True,
-    )
-    if source_id is not None:
-        queryset = queryset.filter(review__source_id=source_id)
-    queryset = queryset.exclude(ai_reviews__status__in=terminal).annotate(
-        error_attempts=Count("ai_reviews", filter=Q(ai_reviews__status=GovernanceAIReview.Status.ERROR))
-    )
-    queryset = queryset.filter(error_attempts__lt=settings.AI_AUTOMATION_MAX_ATTEMPTS)
-    return list(queryset.order_by("review_id").values_list("id", flat=True)[: settings.AI_AUTOMATION_BATCH_SIZE])
-
-
 def automation_is_enabled() -> bool:
     if not settings.AI_AUTOMATION_ENABLED:
         return False
@@ -134,131 +111,75 @@ def automation_is_enabled() -> bool:
 def run_automatic_pipeline(product_id: int, source_id: int | None = None) -> AutomaticPipelineResult:
     if not automation_is_enabled():
         return AutomaticPipelineResult(status="DISABLED", product_id=product_id)
-    configuration = _automation_configuration()
-    product = Product.objects.get(pk=product_id)
-    # Rule-based governance must continue even when AI is temporarily unavailable.
-    # The owner is needed only for task attribution; choose an active administrator.
-    if configuration is None:
-        from django.contrib.auth import get_user_model
 
+    from django.contrib.auth import get_user_model
+
+    configuration = _automation_configuration()
+    use_pool = pool_configured()
+    owner_id = configuration.user_id if configuration else None
+    if use_pool and owner_id is None:
         owner_id = (
-            get_user_model()
-            .objects.filter(is_active=True, is_superuser=True)
-            .order_by("pk")
-            .values_list("pk", flat=True)
-            .first()
+            get_user_model().objects.filter(is_active=True)
+            .filter(Q(is_superuser=True) | Q(profile__role=UserRole.ADMIN))
+            .order_by("pk").values_list("pk", flat=True).first()
         )
-        if owner_id is None:
-            return AutomaticPipelineResult(status="NO_AUTOMATION_OWNER", product_id=product_id)
-    else:
-        owner_id = configuration.user_id
-    governance_task = _govern_new_records(product, source_id, owner_id)
-    if configuration is None:
-        return AutomaticPipelineResult(
-            status="AI_NOT_CONFIGURED",
-            product_id=product_id,
-            governance_task_id=governance_task.id if governance_task else None,
-            governed=governance_task.processed if governance_task else 0,
-        )
-    budget = int(settings.AI_AUTOMATION_DAILY_TOKEN_BUDGET)
-    used_tokens = _tokens_used_today()
-    if settings.AI_AUTOMATION_TOKEN_LIMIT_MODE == "LIMITED" and (budget <= 0 or used_tokens >= budget):
-        return AutomaticPipelineResult(
-            status="DAILY_BUDGET_EXCEEDED",
-            product_id=product_id,
-            governance_task_id=governance_task.id if governance_task else None,
-            governed=governance_task.processed if governance_task else 0,
-        )
-    quality_ids = _ai_candidates(product.id, source_id)
-    if not quality_ids:
-        return AutomaticPipelineResult(
-            status="NO_AI_CANDIDATES",
-            product_id=product.id,
-            governance_task_id=governance_task.id if governance_task else None,
-            governed=governance_task.processed if governance_task else 0,
-        )
+    if owner_id is None:
+        return AutomaticPipelineResult(status="AI_NOT_CONFIGURED", product_id=product_id)
 
     with transaction.atomic():
-        Product.objects.select_for_update().get(pk=product.id)
-        active_batch = GovernanceAIBatch.objects.filter(
-            product=product,
-            automatic=True,
-            status__in=(GovernanceAIBatch.Status.PENDING, GovernanceAIBatch.Status.RUNNING),
-        ).first()
-        if active_batch is not None:
-            return AutomaticPipelineResult(status="AI_BATCH_ACTIVE", product_id=product.id, ai_batch_id=active_batch.id)
-        ai_batch = GovernanceAIBatch.objects.create(
-            product=product,
-            source_id=source_id,
-            requested_by_id=configuration.user_id,
-            automatic=True,
-            quality_ids=quality_ids,
-            total=len(quality_ids),
-        )
-    process_governance_ai_batch.apply(
-        args=(ai_batch.id,),
-        kwargs={"max_attempts": settings.AI_AUTOMATION_MAX_ATTEMPTS},
-        throw=True,
-    )
-    ai_batch.refresh_from_db()
-
-    accepted_content_ids: list[int] = []
-    for quality in ReviewQuality.objects.filter(id__in=quality_ids).select_related("review"):
-        latest = quality.ai_reviews.order_by("-id").first()
-        if latest is not None and latest.status == GovernanceAIReview.Status.ACCEPTED:
-            accepted_content_ids.append(quality.review_id)
-    structured_batch: AnalysisBatch | None = None
-    if accepted_content_ids:
-        resolved_source_id = (
-            source_id
-            or ReviewQuality.objects.filter(id__in=quality_ids).values_list("review__source_id", flat=True).first()
-        )
-        if resolved_source_id is None:
-            return AutomaticPipelineResult(
-                status="SOURCE_NOT_FOUND",
-                product_id=product_id,
-                governance_task_id=governance_task.id if governance_task else None,
-                ai_batch_id=ai_batch.id if ai_batch else None,
-            )
-        source = DataSource.objects.get(pk=resolved_source_id)
-        remaining_tokens = None
-        if settings.AI_AUTOMATION_TOKEN_LIMIT_MODE == "LIMITED":
-            remaining_tokens = max(budget - _tokens_used_today(), 0)
-        structured_batch = AnalysisBatch.objects.create(
-            created_by_id=configuration.user_id,
-            product=product,
-            source=source,
-            corpus_version="automatic-v1",
-            provider=configuration.provider,
-            model_name=configuration.model,
+        # Serialize automatic admission across products and protect the shared daily budget.
+        VoiceAutomationSetting.objects.get_or_create(pk=1)
+        control = VoiceAutomationSetting.objects.select_for_update().get(pk=1)
+        if not control.enabled:
+            return AutomaticPipelineResult(status="DISABLED", product_id=product_id)
+        if AnalysisBatch.objects.filter(
             prompt_version="structured_analysis_v1",
-            requested_count=len(accepted_content_ids),
+            status__in=(AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING, AnalysisBatchStatus.PAUSED),
+        ).exists():
+            return AutomaticPipelineResult(status="STRUCTURED_ACTIVE", product_id=product_id)
+        budget = int(settings.AI_AUTOMATION_DAILY_TOKEN_BUDGET)
+        remaining = None
+        if settings.AI_AUTOMATION_TOKEN_LIMIT_MODE == "LIMITED":
+            remaining = max(budget - _tokens_used_today(), 0)
+            if remaining <= 0:
+                return AutomaticPipelineResult(status="DAILY_BUDGET_EXCEEDED", product_id=product_id)
+        candidates = automatic_raw_candidates().filter(product_id=product_id)
+        if source_id is not None:
+            candidates = candidates.filter(source_id=source_id)
+        first = candidates.order_by("pk").first()
+        if first is None:
+            return AutomaticPipelineResult(status="NO_AI_CANDIDATES", product_id=product_id)
+        ids = list(
+            candidates.filter(source_id=first.source_id).order_by("pk").values_list("pk", flat=True)[
+                :100
+            ]
+        )
+        batch = AnalysisBatch.objects.create(
+            created_by_id=owner_id,
+            product_id=product_id,
+            source_id=first.source_id,
+            corpus_version="raw-auto-v1",
+            provider="MODEL_POOL" if use_pool else "USER_CONFIG",
+            model_name="多模型调度池" if use_pool else "USER_CONFIG",
+            prompt_version="structured_analysis_v1",
+            requested_count=len(ids),
             dry_run=False,
             max_concurrency=1,
             requests_per_minute=settings.AI_AUTOMATION_REQUESTS_PER_MINUTE,
-            token_limit=remaining_tokens,
-            cost_budget=None,
-            status="PENDING",
+            token_limit=remaining,
+            status=AnalysisBatchStatus.PENDING,
         )
-        prepare_pool_batch(structured_batch.id, accepted_content_ids)
-        run_structured_analysis_batch_task.delay(
-            structured_batch.id,
-            accepted_content_ids,
-            max_retries=1,
-        )
+        prepare_pool_batch(batch.pk, ids)
 
-    return AutomaticPipelineResult(
-        status="STRUCTURED_QUEUED" if structured_batch else "AI_COMPLETE",
-        product_id=product.id,
-        governance_task_id=governance_task.id if governance_task else None,
-        governed=governance_task.processed if governance_task else 0,
-        ai_batch_id=ai_batch.id,
-        ai_items=ai_batch.processed,
-        accepted=ai_batch.accepted,
-        rejected=ai_batch.rejected,
-        uncertain=ai_batch.uncertain,
-        errors=ai_batch.failed,
-        prompt_tokens=ai_batch.prompt_tokens,
-        completion_tokens=ai_batch.completion_tokens,
-        structured_batch_id=structured_batch.id if structured_batch else None,
-    )
+    try:
+        run_structured_analysis_batch_task.delay(batch.pk, ids, max_retries=1)
+    except Exception:
+        # Pool batches are durable and Beat can dispatch them after broker recovery.
+        batch.refresh_from_db()
+        if not batch.pool_initialized:
+            batch.status = AnalysisBatchStatus.FAILED
+            batch.error_message = "TASK_DISPATCH_FAILED"
+            batch.finished_at = timezone.now()
+            batch.save(update_fields=("status", "error_message", "finished_at", "updated_at"))
+        return AutomaticPipelineResult(status="TASK_DISPATCH_FAILED", product_id=product_id)
+    return AutomaticPipelineResult(status="STRUCTURED_QUEUED", product_id=product_id, structured_batch_id=batch.pk)
