@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import {
   getProducts,
+  getPagePreference,
+  savePagePreference,
   getStructuredAggregates,
   getStructuredAnalyses,
   getStructuredBatches,
@@ -25,6 +27,8 @@ vi.mock('@/api', () => ({
   getStructuredModelPool: vi.fn(),
   getStructuredQuality: vi.fn(),
   getProducts: vi.fn(),
+  getPagePreference: vi.fn(),
+  savePagePreference: vi.fn(),
   getTaxonomy: vi.fn(),
   reviewStructuredAnalysis: vi.fn(),
 }))
@@ -110,6 +114,8 @@ describe('StructuredAnalysisView', () => {
     document.body.innerHTML = ''
     localStorage.clear()
     vi.clearAllMocks()
+    vi.mocked(getPagePreference).mockResolvedValue({})
+    vi.mocked(savePagePreference).mockResolvedValue(undefined)
     vi.mocked(getStructuredModelPool).mockResolvedValue({ models: [] })
     vi.mocked(getTaxonomy).mockResolvedValue({
       taxonomy_version: '1.0.0',
@@ -278,6 +284,43 @@ describe('StructuredAnalysisView', () => {
     await vm.startAnalysis()
     expect(startRawAnalysis).toHaveBeenLastCalledWith({ brand_id: 11, product_id: 2 })
     app.unmount()
+  })
+
+  it('恢复上次选择的品牌和型号后再加载分析进度，不自动启动分析', async () => {
+    vi.mocked(getProducts).mockResolvedValue(products as never)
+    vi.mocked(getPagePreference).mockResolvedValue({ brand_id: 11, product_id: 2 })
+    const { app, vm } = mountView()
+    await flush(20)
+    expect(vm.selectedBrand).toBe(11)
+    expect(vm.selectedProduct).toBe(2)
+    expect(getRawAnalysisProgress).toHaveBeenCalledTimes(1)
+    expect(getRawAnalysisProgress).toHaveBeenCalledWith(
+      { brand_id: 11, product_id: 2 },
+      expect.anything(),
+    )
+    expect(startRawAnalysis).not.toHaveBeenCalled()
+    expect(savePagePreference).not.toHaveBeenCalled()
+    vm.selectedProduct = 0
+    await vm.changeProduct()
+    expect(savePagePreference).toHaveBeenLastCalledWith('structured-analysis', {
+      brand_id: 11,
+      product_id: null,
+    })
+    vm.selectedBrand = 0
+    await vm.changeBrand()
+    expect(savePagePreference).toHaveBeenLastCalledWith('structured-analysis', {
+      brand_id: null,
+      product_id: null,
+    })
+    app.unmount()
+
+    vi.mocked(getPagePreference).mockResolvedValue({ brand_id: null, product_id: null })
+    const reopened = mountView()
+    await flush(20)
+    expect(reopened.vm.selectedBrand).toBe(0)
+    expect(reopened.vm.selectedProduct).toBe(0)
+    expect(getRawAnalysisProgress).toHaveBeenLastCalledWith({}, expect.anything())
+    reopened.app.unmount()
   })
 
   it('页面卸载后停止进度刷新', async () => {
