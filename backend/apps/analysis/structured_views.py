@@ -46,7 +46,7 @@ from apps.analysis.tasks import (
 )
 from apps.products.models import Product
 from apps.reviews.models import ReviewRecord
-from apps.reviews.services.final_corpus import final_corpus_reviews
+from apps.reviews.services.raw_analysis import ai_feedback_reviews, raw_analysis_reviews
 from apps.sources.models import DataSource
 
 
@@ -74,7 +74,7 @@ class StructuredBatchViewSet(ViewSet):
     @action(detail=False, methods=("get",), url_path="reclassification-status")
     def reclassification_status(self, _request: Request) -> Response:
         """Report campaign progress over the current eligible corpus."""
-        corpus = final_corpus_reviews()
+        corpus = raw_analysis_reviews()
         attempted = AnalysisRun.objects.filter(batch__corpus_version="structured-reclass-v2").values("content_id")
         batches = AnalysisBatch.objects.filter(corpus_version="structured-reclass-v2")
         active = batches.filter(status__in=(AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING)).first()
@@ -109,7 +109,7 @@ class StructuredBatchViewSet(ViewSet):
         if active:
             return Response({"error_code": "ANALYSIS_ALREADY_RUNNING", "active_batch_id": active.id}, status=409)
         attempted = AnalysisRun.objects.filter(batch__corpus_version="structured-reclass-v2").values("content_id")
-        if not final_corpus_reviews().exclude(pk__in=attempted).exists():
+        if not raw_analysis_reviews().exclude(pk__in=attempted).exists():
             return Response({"queued": 0, "complete": True})
         task = continue_historical_reclassification.delay(request.user.pk, raw_chunk)
         return Response({"queued": True, "celery_task_id": task.id}, status=202)
@@ -332,7 +332,7 @@ class StructuredBatchViewSet(ViewSet):
         serializer = StructuredBatchCreateSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
         values = serializer.validated_data
-        queryset = final_corpus_reviews().select_related("product", "source").order_by("id")
+        queryset = raw_analysis_reviews().select_related("product", "source").order_by("id")
         if ids := values.get("content_ids"):
             queryset = queryset.filter(id__in=ids)
         if product_id := values.get("product_id"):
@@ -440,17 +440,15 @@ class StructuredBatchViewSet(ViewSet):
                 raise ValueError
         except ValueError:
             return Response({"error_code": "PRODUCT_REQUIRED"}, status=status.HTTP_400_BAD_REQUEST)
-        corpus = final_corpus_reviews().filter(product_id=product_id)
+        corpus = raw_analysis_reviews().filter(product_id=product_id)
         completed = AnalysisRun.objects.filter(
             content_id__in=corpus.values("id"),
             is_current=True,
             status__in=(StructuredRunStatus.SUCCEEDED, StructuredRunStatus.REVIEW_REQUIRED),
         ).values("content_id")
-        manual = StructuredManualDisposition.objects.filter(
-            content_id__in=corpus.values("id"),
-            status__in=("EXCLUDED", "APPROVED", "DEFERRED", "SUBMITTED", "IN_REVIEW"),
-        ).values("content_id")
-        pending = corpus.exclude(id__in=completed).exclude(id__in=manual)
+        pending = corpus.exclude(id__in=completed).exclude(
+            id__in=StructuredManualDisposition.objects.filter(status="EXCLUDED").values("content_id")
+        )
         remaining = pending.count()
         ai_completed = corpus.filter(id__in=completed).count()
         manual_handled = (
@@ -533,10 +531,10 @@ class StructuredBatchViewSet(ViewSet):
                 status__in=(StructuredRunStatus.SUCCEEDED, StructuredRunStatus.REVIEW_REQUIRED),
             ).values("content_id")
             corpus = (
-                final_corpus_reviews()
+                raw_analysis_reviews()
                 .filter(product_id=product_id)
                 .exclude(pk__in=completed)
-                .exclude(pk__in=StructuredManualDisposition.objects.values("content_id"))
+                .exclude(pk__in=StructuredManualDisposition.objects.filter(status="EXCLUDED").values("content_id"))
             )
             source_ids = list(corpus.order_by().values_list("source_id", flat=True).distinct())
             queued = 0
@@ -785,7 +783,7 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
             run__status=StructuredRunStatus.SUCCEEDED,
             schema_valid=True,
             review_required=False,
-            content_id__in=final_corpus_reviews().values("pk"),
+            content_id__in=ai_feedback_reviews().values("pk"),
         )
         analyses = analyses.filter(content__product__is_active=True, content__product__show_in_dashboard=True)
         if product := request.query_params.get("product"):
@@ -917,7 +915,7 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
             run__status=StructuredRunStatus.SUCCEEDED,
             schema_valid=True,
             review_required=False,
-            content_id__in=final_corpus_reviews().values("pk"),
+            content_id__in=raw_analysis_reviews().values("pk"),
         )
         aspects = OpinionAspect.objects.filter(analysis__in=analyses)
         by_domain = list(aspects.values("aspect_code").annotate(count=Count("id")).order_by("-count"))
