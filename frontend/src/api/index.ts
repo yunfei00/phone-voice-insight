@@ -525,6 +525,10 @@ export interface StructuredCorpusProgress {
   manual_handled: number
   manual_excluded: number
   manual_pending: number
+  failed_pending?: number
+  global_total?: number
+  global_ai_completed?: number
+  unassigned_count?: number
   remaining: number
   active: boolean
   batch: StructuredBatch | null
