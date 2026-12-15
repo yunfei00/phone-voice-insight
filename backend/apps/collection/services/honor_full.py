@@ -247,9 +247,11 @@ def _verification_report(task: CollectionTask, checkpoint: dict[str, Any], retry
     )
     failed_details = list(
         task.discovered_threads.filter(status=DiscoveryStatus.FAILED).values(
-            "thread_id", "thread_url", "attempts", "last_error", "next_reply_page"
+            "thread_id", "thread_url", "attempts", "last_error", "next_reply_page", "listing_data__title"
         )
     )
+    for detail in failed_details:
+        detail["title"] = detail.pop("listing_data__title") or ""
     pending = task.discovered_threads.filter(status=DiscoveryStatus.PENDING).count()
     reply_pages = sum(task.discovered_threads.values_list("reply_pages_scanned", flat=True))
     source_replies = sum(
