@@ -923,8 +923,10 @@ onUnmounted(stopPolling)
             :closable="false"
             class="target-error"
           >
-            <p>全量完成 · {{ state.full_exception_summary?.blocked_count || 0 }} 帖访问受限，
-              {{ state.full_exception_summary?.unresolved_count || 0 }} 帖待补采</p>
+            <p>
+              全量完成 · {{ state.full_exception_summary?.blocked_count || 0 }} 帖访问受限，
+              {{ state.full_exception_summary?.unresolved_count || 0 }} 帖待补采
+            </p>
             <div class="thread-detail">
               <a
                 v-for="thread in baselineExceptionThreads(state)"
@@ -934,7 +936,8 @@ onUnmounted(stopPolling)
                 target="_blank"
                 rel="noopener noreferrer"
                 class="exception-link"
-              >{{ thread.title || `帖子 ${thread.id}` }}</a>
+                >{{ thread.title || `帖子 ${thread.id}` }}</a
+              >
             </div>
             <el-button link type="primary" @click="openHistory(state)">查看完整失败详情</el-button>
           </el-alert>
@@ -1272,8 +1275,10 @@ onUnmounted(stopPolling)
             :closable="false"
             class="target-error"
           >
-            <p>全量完成 · {{ target.full_exception_summary?.blocked_count || 0 }} 帖访问受限，
-              {{ target.full_exception_summary?.unresolved_count || 0 }} 帖待补采</p>
+            <p>
+              全量完成 · {{ target.full_exception_summary?.blocked_count || 0 }} 帖访问受限，
+              {{ target.full_exception_summary?.unresolved_count || 0 }} 帖待补采
+            </p>
             <div class="thread-detail">
               <a
                 v-for="thread in baselineExceptionThreads(target)"
@@ -1283,7 +1288,8 @@ onUnmounted(stopPolling)
                 target="_blank"
                 rel="noopener noreferrer"
                 class="exception-link"
-              >{{ thread.title || `帖子 ${thread.id}` }}</a>
+                >{{ thread.title || `帖子 ${thread.id}` }}</a
+              >
             </div>
             <el-button link type="primary" @click="openHistory(target)">查看完整失败详情</el-button>
           </el-alert>
@@ -1463,7 +1469,15 @@ onUnmounted(stopPolling)
         </el-table-column>
         <el-table-column label="完整性" width="100">
           <template #default="{ row }: { row: CollectionTask }">
-            {{ row.task_type === 'FULL' ? (hasFullExceptions(row) ? '有例外' : row.completion_verified ? '通过' : '未通过') : '—' }}
+            {{
+              row.task_type === 'FULL'
+                ? hasFullExceptions(row)
+                  ? '有例外'
+                  : row.completion_verified
+                    ? '通过'
+                    : '未通过'
+                : '—'
+            }}
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">
@@ -1538,7 +1552,9 @@ onUnmounted(stopPolling)
               </a>
               <span v-if="thread.title">（{{ thread.id }}）</span>
               <span v-if="thread.attempts != null"> · 已尝试 {{ thread.attempts }} 次</span>
-              <span v-if="thread.nextReplyPage != null"> · 待采回复页 {{ thread.nextReplyPage }}</span>
+              <span v-if="thread.nextReplyPage != null">
+                · 待采回复页 {{ thread.nextReplyPage }}</span
+              >
               <div>{{ thread.reason || '原因未记录' }}</div>
             </div>
           </template>

@@ -15,11 +15,10 @@ from apps.assistant.service_health import clear_service_cooldown
 
 def automatic_display_name(service: AIModelService, model: str, *, exclude_id: int | None = None) -> str:
     base = f"{service.name_prefix} - {model}" if service.name_prefix else model
-    names = set(
-        AssistantModelProfile.objects.filter(user_id=service.user_id)
-        .exclude(pk=exclude_id)
-        .values_list("name", flat=True)
-    )
+    profiles = AssistantModelProfile.objects.filter(user_id=service.user_id)
+    if exclude_id is not None:
+        profiles = profiles.exclude(pk=exclude_id)
+    names = set(profiles.values_list("name", flat=True))
     name = base[:80]
     number = 2
     while name in names:

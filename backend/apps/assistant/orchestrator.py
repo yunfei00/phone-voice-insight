@@ -258,7 +258,9 @@ class AssistantOrchestrator:
                 planning_index = index
                 break
             else:
-                raise AIProviderError("ASSISTANT_MODELS_UNAVAILABLE", "已选智能助手模型均无法完成请求，请检查模型状态。")
+                raise AIProviderError(
+                    "ASSISTANT_MODELS_UNAVAILABLE", "已选智能助手模型均无法完成请求，请检查模型状态。"
+                )
             plans = native_plan if isinstance(native_plan, list) else [native_plan] if native_plan else []
             plans = [(name, args) for name, args in plans if name in TOOL_MODELS and isinstance(args, dict)]
             route_mode = "native_tool_call" if plans else "controlled_fallback"
@@ -369,8 +371,12 @@ class AssistantOrchestrator:
                 usage = None
                 try:
                     attempt_deadline = self._activate(profile, len(self.profiles) - index, planning=False)
+
+                    def attempt_cancelled(deadline: float = attempt_deadline) -> bool:
+                        return self._cancelled() or time.monotonic() >= deadline
+
                     for chunk, current_usage in self.client.stream_summary(
-                        summary_messages, cancelled=lambda: self._cancelled() or time.monotonic() >= attempt_deadline
+                        summary_messages, cancelled=attempt_cancelled
                     ):
                         if current_usage is not None:
                             usage = current_usage

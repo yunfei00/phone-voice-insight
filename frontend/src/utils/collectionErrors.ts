@@ -39,10 +39,7 @@ export function isFullVerificationError(message: string): boolean {
   return verificationPrefix.test(message)
 }
 
-export function failedThreads(
-  message: string,
-  report?: Record<string, unknown>,
-): FailedThread[] {
+export function failedThreads(message: string, report?: Record<string, unknown>): FailedThread[] {
   const rows = new Map<string, FailedThread>()
   function add(value: unknown, detail?: Record<string, unknown>): void {
     const id = threadId(value)

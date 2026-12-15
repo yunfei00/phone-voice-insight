@@ -18,7 +18,7 @@ def get_user_role(user: object) -> str:
 class RoleBasedAccessPermission(BasePermission):
     """所有业务 API 需要登录；非管理员只读访问授权驾驶舱。"""
 
-    def has_permission(self, request: Request, view: object) -> bool:  # noqa: ARG002
+    def has_permission(self, request: Request, view: object) -> bool:
         if not request.user or not request.user.is_authenticated:
             return False
         if get_user_role(request.user) == UserRole.ADMIN:

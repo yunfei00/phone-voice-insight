@@ -363,7 +363,9 @@ def categories(params: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 def product_summaries(params: Mapping[str, Any]) -> list[dict[str, Any]]:
-    products = (visible_products() if params.get("_dashboard_scope") is True else Product.objects.filter(is_active=True)).order_by("name")
+    products = (
+        visible_products() if params.get("_dashboard_scope") is True else Product.objects.filter(is_active=True)
+    ).order_by("name")
     if product_id := _integer(params, "product_id"):
         products = products.filter(pk=product_id)
     product_rows = list(products)

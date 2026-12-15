@@ -1,4 +1,3 @@
-# ruff: noqa: RUF001
 from __future__ import annotations
 
 from typing import Any
@@ -46,7 +45,7 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
         read_only_fields = ("id", "created_at", "updated_at")
 
     def get_service_active(self, obj: AssistantModelProfile) -> bool:
-        return obj.service_id is None or obj.service.is_active
+        return obj.service is None or obj.service.is_active
 
     def get_api_key_configured(self, obj: AssistantModelProfile) -> bool:
         return bool(obj.api_key_ciphertext)
@@ -63,7 +62,7 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
             attrs.get("api_key") or (instance and instance.api_key_ciphertext) or self.context.get("duplicate_has_key")
         )
         service = instance.service if instance and instance.service_id else None
-        if service is not None:
+        if service is not None and instance is not None:
             if (
                 provider != service.provider
                 or base_url.rstrip("/") != service.base_url.rstrip("/")
@@ -88,7 +87,7 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
             attrs["name"] = str(attrs["name"]).strip() or model
         elif instance is None:
             attrs["name"] = model
-        if service is not None:
+        if service is not None and instance is not None:
             if attrs.get("automatic_name", instance.automatic_name):
                 attrs["name"] = automatic_display_name(service, model, exclude_id=instance.pk)
             elif (

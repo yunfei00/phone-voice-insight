@@ -353,7 +353,12 @@ def test_anonymous_dashboard_access_is_denied() -> None:
 
 @pytest.mark.django_db
 def test_dashboard_visibility_is_independent_and_enforced(api_client, dashboard_data, product, second_product):  # type: ignore[no-untyped-def]
-    assert api_client.patch(f"/api/v1/products/{second_product.pk}/", {"show_in_dashboard": False}, format="json").status_code == 200
+    assert (
+        api_client.patch(
+            f"/api/v1/products/{second_product.pk}/", {"show_in_dashboard": False}, format="json"
+        ).status_code
+        == 200
+    )
     second_product.refresh_from_db()
     assert second_product.is_active
     assert ReviewRecord.objects.filter(product=second_product).exists()
@@ -371,16 +376,35 @@ def test_dashboard_visibility_is_independent_and_enforced(api_client, dashboard_
         products = caller.get("/api/v1/dashboard/products/").data["results"]
         assert {row["product_id"] for row in products} == {product.pk}
         assert caller.get(f"/api/v1/dashboard/issues/{second_product.pk}:NET.CELLULAR/").status_code == 404
-        assert caller.get("/api/v1/dashboard/comparison/", {"left_product_id": product.pk, "right_product_id": second_product.pk}).status_code == 400
+        assert (
+            caller.get(
+                "/api/v1/dashboard/comparison/", {"left_product_id": product.pk, "right_product_id": second_product.pk}
+            ).status_code
+            == 400
+        )
         communication = caller.get("/api/v1/structured-analyses/communication/", {"product": second_product.pk})
         assert communication.status_code == 200
         assert communication.data["content_count"] == 0
     assert client.get(f"/api/v1/products/{second_product.pk}/").status_code == 404
-    assert client.patch(f"/api/v1/products/{product.pk}/", {"show_in_dashboard": False}, format="json").status_code == 403
+    assert (
+        client.patch(f"/api/v1/products/{product.pk}/", {"show_in_dashboard": False}, format="json").status_code == 403
+    )
     assert client.get("/api/v1/reviews/").status_code == 403
     assert client.get("/api/v1/assistant/conversations/").status_code == 403
     assert client.get("/api/v1/page-preferences/products/").status_code == 403
-    assert api_client.put("/api/v1/page-preferences/products/", {"entry": "configured", "visibility": "shown", "page_size": "10"}, format="json").status_code == 200
+    assert (
+        api_client.put(
+            "/api/v1/page-preferences/products/",
+            {"entry": "configured", "visibility": "shown", "page_size": "10"},
+            format="json",
+        ).status_code
+        == 200
+    )
     assert api_client.get("/api/v1/page-preferences/products/").data["entry"] == "configured"
-    assert api_client.patch(f"/api/v1/products/{second_product.pk}/", {"show_in_dashboard": True}, format="json").status_code == 200
+    assert (
+        api_client.patch(
+            f"/api/v1/products/{second_product.pk}/", {"show_in_dashboard": True}, format="json"
+        ).status_code
+        == 200
+    )
     assert client.get("/api/v1/dashboard/overview/").data["raw_feedback"] == 4

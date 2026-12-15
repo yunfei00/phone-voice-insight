@@ -908,7 +908,8 @@ export const getAIModelServices = async (): Promise<AIModelService[]> =>
   (await apiClient.get<AIModelService[]>('/assistant/models/services/')).data
 
 export const saveAIModelService = async (
-  payload: AIModelServicePayload, id?: number,
+  payload: AIModelServicePayload,
+  id?: number,
 ): Promise<AIModelService> =>
   id
     ? (await apiClient.patch<AIModelService>(`/assistant/models/services/${id}/`, payload)).data
@@ -919,10 +920,12 @@ export const deleteAIModelService = async (id: number): Promise<void> => {
 }
 
 export const getAIServiceModels = async (id: number): Promise<string[]> =>
-  (await apiClient.get<{ models: string[] }>(`/assistant/models/services/${id}/available-models/`)).data.models
+  (await apiClient.get<{ models: string[] }>(`/assistant/models/services/${id}/available-models/`))
+    .data.models
 
 export const importAIServiceModels = async (
-  id: number, models: string[],
+  id: number,
+  models: string[],
 ): Promise<{ created: AssistantModelProfile[]; skipped: string[] }> =>
   (await apiClient.post(`/assistant/models/services/${id}/import-models/`, { models })).data
 

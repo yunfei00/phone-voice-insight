@@ -103,7 +103,7 @@ class AssistantModelProfile(TimeStampedModel):
 
     @property
     def available(self) -> bool:
-        return self.is_active and (self.service_id is None or self.service.is_active)
+        return self.is_active and (self.service is None or self.service.is_active)
 
     def __str__(self) -> str:
         return f"{self.user_id}/{self.name}/{self.model}"

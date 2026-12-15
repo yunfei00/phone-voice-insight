@@ -476,11 +476,7 @@ def run_pool_batch(batch_id: int, *, slice_seconds: float = 60) -> dict[str, Any
                     if not active:
                         break
                 else:
-                    member_ids = list(
-                        _enabled_members()
-                        .order_by("priority", "id")
-                        .values_list("id", flat=True)
-                    )
+                    member_ids = list(_enabled_members().order_by("priority", "id").values_list("id", flat=True))
                     for member_id in member_ids:
                         while len(active) < workers:
                             claim = claim_item(batch_id, token, member_id)

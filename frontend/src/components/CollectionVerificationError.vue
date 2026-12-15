@@ -24,7 +24,9 @@ const verificationFailed = computed(() => isFullVerificationError(props.message)
           {{ thread.title || `帖子 ${thread.id}` }}
         </a>
       </div>
-      <small v-if="!report && threads.length >= 20">摘要最多显示20帖，完整列表请查看运行历史中的任务详情。</small>
+      <small v-if="!report && threads.length >= 20"
+        >摘要最多显示20帖，完整列表请查看运行历史中的任务详情。</small
+      >
     </template>
     <span v-else>{{ message || '—' }}</span>
   </div>
