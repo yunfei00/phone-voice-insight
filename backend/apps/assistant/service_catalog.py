@@ -9,6 +9,7 @@ from rest_framework import serializers
 from apps.accounts.models import AIProviderName
 from apps.assistant.models import AIModelService, AssistantModelProfile
 from apps.assistant.security import validate_ai_endpoint
+from apps.assistant.service_health import clear_service_cooldown
 
 
 def automatic_display_name(service: AIModelService, model: str, *, exclude_id: int | None = None) -> str:
@@ -64,7 +65,7 @@ class AIModelServiceSerializer(serializers.ModelSerializer):
         if provider == AIProviderName.FAKE:
             if not settings.DEBUG and not settings.AI_ALLOW_FAKE_PROVIDER:
                 raise serializers.ValidationError({"provider": "生产环境不允许使用测试 Provider。"})
-        else:
+        elif instance is None or url != instance.base_url or provider != instance.provider:
             attrs["base_url"] = validate_ai_endpoint(url, provider=provider)
         if provider == AIProviderName.OPENAI_COMPATIBLE and not (
             attrs.get("api_key") or (instance and instance.api_key_ciphertext)
@@ -92,6 +93,7 @@ class AIModelServiceSerializer(serializers.ModelSerializer):
             service.set_api_key(key)
         service.save()
         service.profiles.update(**sync_connection(service))
+        transaction.on_commit(lambda: clear_service_cooldown(service.pk))
         if old_prefix != service.name_prefix:
             for profile in service.profiles.filter(automatic_name=True).order_by("pk"):
                 profile.name = automatic_display_name(service, profile.model, exclude_id=profile.pk)
