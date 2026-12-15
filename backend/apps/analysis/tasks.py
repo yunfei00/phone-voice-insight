@@ -252,7 +252,7 @@ def dispatch_pending_structured_reviews(user_id: int | None = None, product_id: 
 
     # Disabled by default: legacy periodic dispatch can create unlimited empty batches.
     # Explicit user actions must opt in to this scheduler.
-    if not getattr(settings, "STRUCTURED_AUTO_DISPATCH_ENABLED", False):
+    if user_id is None and not getattr(settings, "STRUCTURED_AUTO_DISPATCH_ENABLED", False):
         return {"queued": 0, "disabled": True}
     lock_key = f"structured-dispatch:{user_id or 'auto'}:{product_id or 'all'}"
     if not cache.add(lock_key, "1", timeout=240):
