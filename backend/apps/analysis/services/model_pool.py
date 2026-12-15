@@ -520,9 +520,37 @@ def run_pool_batch(batch_id: int, *, slice_seconds: float = 60) -> dict[str, Any
 def member_status_rows() -> list[dict[str, Any]]:
     rows = []
     now = timezone.now()
-    for member in (
-        StructuredPoolMember.objects.select_related("profile").filter(enabled=True).order_by("priority", "id")
-    ):
+    members = list(
+        StructuredPoolMember.objects.select_related("profile", "profile__service")
+        .filter(enabled=True)
+        .order_by("priority", "id")
+    )
+    profile_ids = [member.profile_id for member in members]
+    counts = {
+        row["pool_profile_id"]: row
+        for row in AnalysisRun.objects.filter(pool_profile_id__in=profile_ids)
+        .order_by()
+        .values("pool_profile_id")
+        .annotate(
+            processed_count=Count("content_id", distinct=True, filter=Q(status__in=SUCCESS_RUNS)),
+            successful_attempts=Count("pk", filter=Q(status__in=SUCCESS_RUNS)),
+            failed_attempts=Count(
+                "pk",
+                filter=Q(status=StructuredRunStatus.FAILED)
+                & ~Q(
+                    error_code__in=(
+                        "POOL_LEASE_LOST",
+                        "POOL_WORKER_INTERRUPTED",
+                        "POOL_BATCH_STOPPED",
+                        "POOL_MODEL_UNAVAILABLE",
+                    )
+                )
+                & ~Q(error_code__startswith="SKIPPED_"),
+            ),
+        )
+    }
+    for member in members:
+        stats = counts.get(member.profile_id, {})
         running = StructuredPoolItem.objects.filter(member=member, status="RUNNING", lease_until__gt=now).count()
         state = (
             "DISABLED"
@@ -547,6 +575,9 @@ def member_status_rows() -> list[dict[str, Any]]:
                 "priority": member.priority,
                 "status": state,
                 "running": running,
+                "processed_count": stats.get("processed_count", 0),
+                "successful_attempts": stats.get("successful_attempts", 0),
+                "failed_attempts": stats.get("failed_attempts", 0),
                 "last_error": member.last_error,
                 "cooldown_until": member.cooldown_until,
                 "last_success_at": member.last_success_at,

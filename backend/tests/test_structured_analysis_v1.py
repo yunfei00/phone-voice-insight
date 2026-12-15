@@ -25,6 +25,7 @@ from apps.analysis.services.model_pool import (
     _coordinator_claim,
     claim_item,
     finish_item,
+    member_status_rows,
     prepare_pool_batch,
     recover_expired_items,
     refresh_batch,
@@ -524,6 +525,35 @@ def test_pool_offline_model_releases_task_and_other_model_completes(pool_batch, 
     batch.refresh_from_db()
     assert batch.success_count == 1 and batch.failed_count == 0
     assert AnalysisRun.objects.filter(content=review, is_current=True).count() == 1
+    assert run.pool_profile_id == first.profile_id
+    assert result.pool_profile_id == second.profile_id
+    # Even identical API model names on different services must remain separate.
+    second.profile.model = first.profile.model
+    second.profile.save(update_fields=("model",))
+    rows = {row["model_id"]: row for row in member_status_rows()}
+    assert rows[first.profile_id]["processed_count"] == 0
+    assert rows[first.profile_id]["failed_attempts"] == 1
+    assert rows[second.profile_id]["processed_count"] == 1
+    assert rows[second.profile_id]["failed_attempts"] == 0
+    # Re-analysis of the same original record is not another distinct processed record.
+    AnalysisRun.objects.create(
+        content=review,
+        pool_profile=second.profile,
+        status=StructuredRunStatus.SUCCEEDED,
+        provider=result.provider,
+        model=result.model,
+        input_hash=result.input_hash,
+        configuration_hash=result.configuration_hash,
+        is_current=False,
+    )
+    rows = {row["model_id"]: row for row in member_status_rows()}
+    assert rows[second.profile_id]["processed_count"] == 1
+    assert rows[second.profile_id]["successful_attempts"] == 2
+    # Deleting a task history row must not reset the model's counters.
+    batch.delete()
+    rows = {row["model_id"]: row for row in member_status_rows()}
+    assert rows[first.profile_id]["failed_attempts"] == 1
+    assert rows[second.profile_id]["processed_count"] == 1
 
 
 @pytest.mark.django_db
@@ -550,6 +580,10 @@ def test_pool_recovers_lease_and_rejects_late_result(pool_batch, review):  # typ
     item = batch.pool_items.get()
     assert item.status == "SUCCESS"
     assert item.run_id != old_run.pk
+    rows = {row["model_id"]: row for row in member_status_rows()}
+    assert rows[first.profile_id]["processed_count"] == 0
+    assert rows[first.profile_id]["failed_attempts"] == 0
+    assert rows[second.profile_id]["processed_count"] == 1
     assert AnalysisRun.objects.get(content=review, is_current=True).pk == item.run_id
     assert refresh_batch(batch.pk, "coordinator") == AnalysisBatchStatus.SUCCESS
 

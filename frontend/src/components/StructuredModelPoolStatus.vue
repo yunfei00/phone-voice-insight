@@ -72,8 +72,17 @@ onUnmounted(() => {
       <el-table-column label="执行 / 并发" width="120">
         <template #default="{ row }">{{ row.running }} / {{ row.concurrency }}</template>
       </el-table-column>
+      <el-table-column label="已处理（条）" width="120" sortable prop="processed_count">
+        <template #default="{ row }">
+          <strong>{{ row.processed_count?.toLocaleString() ?? '—' }}</strong>
+        </template>
+      </el-table-column>
+      <el-table-column label="失败次数" width="100" sortable prop="failed_attempts">
+        <template #default="{ row }">{{ row.failed_attempts?.toLocaleString() ?? '—' }}</template>
+      </el-table-column>
       <el-table-column prop="last_error" label="最近异常" min-width="160" show-overflow-tooltip />
     </el-table>
-    <p>模型状态根据真实任务调用更新；全部不可用时保留待处理任务并自动重试。</p>
+    <p>已处理为该模型累计成功分析的去重记录数，失败次数含失败后重试的分析尝试。</p>
+    <p>历史记录仅统计可确认归属的模型；任务暂停或 Worker 中断不计为模型分析失败。</p>
   </el-card>
 </template>

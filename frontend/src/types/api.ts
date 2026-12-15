@@ -752,6 +752,9 @@ export interface StructuredModelPoolStatus extends StructuredModelPoolConfig {
   model: string
   status: 'DISABLED' | 'COOLDOWN' | 'RUNNING' | 'AVAILABLE' | 'UNKNOWN'
   running: number
+  processed_count?: number
+  successful_attempts?: number
+  failed_attempts?: number
   last_error: string
   cooldown_until: string | null
   last_success_at: string | null
