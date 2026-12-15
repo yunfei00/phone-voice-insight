@@ -218,6 +218,7 @@ class CollectionTargetStateSerializer(serializers.ModelSerializer):
     validation_status = serializers.CharField(source="source_target.validation_status", read_only=True)
     validated_at = serializers.DateTimeField(source="source_target.validated_at", read_only=True)
     validation_error_message = serializers.CharField(source="source_target.validation_error_message", read_only=True)
+    full_exception_summary = serializers.SerializerMethodField()
     last_task_type = serializers.SerializerMethodField()
     last_task_status = serializers.SerializerMethodField()
     last_new_threads = serializers.SerializerMethodField()
@@ -248,6 +249,7 @@ class CollectionTargetStateSerializer(serializers.ModelSerializer):
             "last_failure_at",
             "last_discovered_thread_count",
             "last_verified_thread_count",
+            "full_exception_summary",
             "last_error",
             "schedule_id",
             "schedule_enabled",
@@ -263,6 +265,24 @@ class CollectionTargetStateSerializer(serializers.ModelSerializer):
             "last_failure_count",
             "progress_stage",
         )
+
+    def get_full_exception_summary(self, instance: CollectionTargetState) -> dict:
+        task = instance.last_full_task
+        if not instance.full_verified or not task or task.status != "SUCCESS":
+            return {}
+        report = task.verification_report or {}
+        blocked = int(report.get("access_blocked_skipped_threads", 0))
+        unresolved = int(report.get("accepted_unresolved_threads", 0))
+        if not blocked and not unresolved:
+            return {}
+        return {
+            "task_id": task.pk,
+            "blocked_count": blocked,
+            "unresolved_count": unresolved,
+            "unresolved_thread_ids": report.get("unresolved_thread_ids", [])[:20],
+            "unresolved_thread_details": report.get("unresolved_thread_details", [])[:20],
+            "access_blocked_thread_details": report.get("access_blocked_thread_details", [])[:20],
+        }
 
     def _last_task(self, instance: CollectionTargetState) -> CollectionTask | None:
         tasks = [

@@ -19,8 +19,11 @@ from apps.collection.models import (
     CollectionTargetState,
     CollectionTask,
     CollectionTaskType,
+    DiscoveryStatus,
 )
+from apps.collection.serializers import CollectionTargetStateSerializer
 from apps.collection.services.collection_runner import run_collection
+from apps.collection.services.honor_full import _verification_report
 from apps.products.models import Product
 from apps.reviews.models import ReviewRecord
 from apps.sources.models import DataSource, SourceTarget, SourceType, TargetType
@@ -241,6 +244,12 @@ def test_unresolved_thread_fails_verification_but_keeps_collected_data(
     assert task.status == CollectionStatus.FAILED
     assert not task.completion_verified
     assert task.verification_report["unresolved_thread_ids"] == ["2"]
+    details = task.verification_report["unresolved_thread_details"]
+    assert len(details) == 1
+    assert details[0]["thread_id"] == "2"
+    assert details[0]["thread_url"] == "https://club.honor.com/cn/thread-2-1-1.html"
+    assert details[0]["title"] == "荣耀Power2 帖子 2"
+    assert details[0]["last_error"]
     assert ReviewRecord.objects.filter(external_id="thread:1").exists()
 
 
@@ -276,3 +285,69 @@ def test_invalid_topic_page_is_not_treated_as_empty_end(
     task.refresh_from_db()
     assert task.status == CollectionStatus.FAILED
     assert not task.completion_verified
+
+
+@pytest.mark.django_db
+def test_large_full_scan_completes_with_isolated_failures(
+    full_target: SourceTarget,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    checkpoint = {"phase": "verification", "expected_topic_pages": 4, "scanned_topic_pages": 4}
+    task = CollectionTask.objects.create(
+        source_target=full_target,
+        task_type=CollectionTaskType.FULL,
+        last_checkpoint=checkpoint,
+    )
+    CollectionDiscoveredThread.objects.bulk_create(
+        [
+            CollectionDiscoveredThread(
+                task=task,
+                thread_id=str(index),
+                thread_url=f"https://club.honor.com/cn/thread-{index}-1-1.html",
+                topic_page=1 + (index - 1) // 1000,
+                status=DiscoveryStatus.SUCCESS if index <= 3997 else DiscoveryStatus.FAILED,
+                attempts=1 if index <= 3997 else 3,
+                last_error="" if index <= 3997 else "HTTP_5XX: detail temporarily unavailable",
+            )
+            for index in range(1, 4001)
+        ],
+        batch_size=500,
+    )
+    report = _verification_report(task, checkpoint, 6)
+    assert report["completion_verified"]
+    assert report["verification_outcome"] == "COMPLETED_WITH_EXCEPTIONS"
+    assert not report["accessible_scope_verified"]
+    assert report["thread_details_success"] == 3997
+    assert report["accepted_unresolved_threads"] == 3
+    assert report["unresolved_thread_ids"] == ["3998", "3999", "4000"]
+
+    # A discovery gap, a failure that is not exhausted, a local failure, and
+    # more failures than the allowed fraction must still fail the whole task.
+    assert not _verification_report(task, {**checkpoint, "scanned_topic_pages": 3}, 6)["completion_verified"]
+    failed = task.discovered_threads.get(thread_id="3998")
+    failed.attempts = 2
+    failed.save()
+    assert not _verification_report(task, checkpoint, 6)["completion_verified"]
+    failed.attempts = 3
+    failed.last_error = "COLLECTION_ERROR: database write failed"
+    failed.save()
+    assert not _verification_report(task, checkpoint, 6)["completion_verified"]
+    failed.last_error = "HTTP_5XX: detail temporarily unavailable"
+    failed.save()
+    extra = task.discovered_threads.filter(thread_id__in=["3996", "3997"])
+    extra.update(status=DiscoveryStatus.FAILED, attempts=3, last_error=failed.last_error)
+    assert not _verification_report(task, checkpoint, 6)["completion_verified"]
+    extra.update(status=DiscoveryStatus.SUCCESS, attempts=1, last_error="")
+
+    collector = CompleteHonorCollector()
+    monkeypatch.setattr("apps.collection.services.collection_runner.get_collector", lambda _code: collector)
+    run_until_terminal(task)
+    task.refresh_from_db()
+    assert task.status == CollectionStatus.SUCCESS
+    assert task.completion_verified
+    assert not collector.fetches
+    state = CollectionTargetState.objects.get(source_target=full_target)
+    assert state.full_verified
+    summary = CollectionTargetStateSerializer(state).data["full_exception_summary"]
+    assert summary["unresolved_count"] == 3
+    assert summary["unresolved_thread_ids"] == ["3998", "3999", "4000"]

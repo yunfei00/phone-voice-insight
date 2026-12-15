@@ -22,7 +22,9 @@ import {
   testSharedSourceTarget,
   updateSourceTarget,
 } from '@/api'
+import CollectionVerificationError from '@/components/CollectionVerificationError.vue'
 import { useAuthStore } from '@/stores/auth'
+import { failedThreads } from '@/utils/collectionErrors'
 import type {
   CollectionStatus,
   CollectionTargetState,
@@ -247,6 +249,11 @@ const historyCount = ref(0)
 const historyPage = ref(1)
 const historyLoading = ref(false)
 const selectedTask = ref<CollectionTask | null>(null)
+const selectedFailedThreads = computed(() =>
+  selectedTask.value
+    ? failedThreads(selectedTask.value.error_message, selectedTask.value.verification_report)
+    : [],
+)
 const backfill = ref(false)
 const backfillScope = ref<'failed' | 'discrepancy' | 'selected'>('failed')
 const backfillIds = ref('')
@@ -362,7 +369,36 @@ function formatTime(value: string | null): string {
   }).format(new Date(value))
 }
 
+function hasFullExceptions(task: CollectionTask): boolean {
+  return (
+    task.status === 'SUCCESS' &&
+    (task.verification_report?.verification_outcome === 'COMPLETED_WITH_EXCEPTIONS' ||
+      Number(task.verification_report?.access_blocked_skipped_threads || 0) > 0)
+  )
+}
+
+function baselineExceptionCount(target: CollectionTargetState): number {
+  return (
+    (target.full_exception_summary?.blocked_count || 0) +
+    (target.full_exception_summary?.unresolved_count || 0)
+  )
+}
+
+function baselineExceptionThreads(target: CollectionTargetState) {
+  const summary = target.full_exception_summary
+  return summary
+    ? failedThreads('', {
+        unresolved_thread_ids: summary.unresolved_thread_ids,
+        unresolved_thread_details: [
+          ...(summary.unresolved_thread_details || []),
+          ...(summary.access_blocked_thread_details || []),
+        ],
+      })
+    : []
+}
+
 function baselineText(target: CollectionTargetState): string {
+  if (target.full_verified && baselineExceptionCount(target)) return '全量基线已完成（有例外）'
   if (target.full_verified) return '全量完整性验证通过'
   if (target.has_historical_data) return '已有历史数据，待完整性验证'
   return '尚未完成全量初始化'
@@ -453,7 +489,11 @@ const checkpointLabels: Record<string, string> = {
   product_skipped_threads: '跳过的非目标产品帖子数',
   access_blocked_skipped_threads: '访问受限跳过数',
   access_blocked_thread_details: '访问受限帖子详情',
-  accessible_scope_verified: '可访问范围已验证',
+  accessible_scope_verified: '可访问范围严格验证',
+  verification_outcome: '校验结果',
+  accepted_unresolved_threads: '容错接受的待补采帖子',
+  isolated_failure_limit: '单帖异常容错上限',
+  pending_thread_count: '未执行帖子数',
   all_discovered_threads_accessible: '全部发现帖子均可访问',
   thread_details_success: '详情成功数',
   thread_details_failed: '详情失败数',
@@ -836,6 +876,27 @@ onUnmounted(stopPolling)
         />
         <template v-if="state">
           <p>{{ baselineText(state) }} · {{ currentStatus(state) }}</p>
+          <el-alert
+            v-if="baselineExceptionCount(state)"
+            type="warning"
+            :closable="false"
+            class="target-error"
+          >
+            <p>全量完成 · {{ state.full_exception_summary?.blocked_count || 0 }} 帖访问受限，
+              {{ state.full_exception_summary?.unresolved_count || 0 }} 帖待补采</p>
+            <div class="thread-detail">
+              <a
+                v-for="thread in baselineExceptionThreads(state)"
+                :key="thread.id"
+                :href="thread.url"
+                :title="thread.reason"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="exception-link"
+              >{{ thread.title || `帖子 ${thread.id}` }}</a>
+            </div>
+            <el-button link type="primary" @click="openHistory(state)">查看完整失败详情</el-button>
+          </el-alert>
           <div v-if="state.active_task && activeTask(state)" class="live-progress">
             <strong>{{ collectionPhase(activeTask(state)!) }}</strong>
             <el-progress
@@ -863,7 +924,9 @@ onUnmounted(stopPolling)
           >
             安全恢复
           </el-button>
-          <p v-if="state.last_error">{{ state.last_error }}</p>
+          <el-alert v-if="state.last_error" type="error" :closable="false" class="target-error">
+            <CollectionVerificationError :message="state.last_error" />
+          </el-alert>
           <p v-if="activeTask(state)?.waiting_reason">{{ activeTask(state)?.waiting_reason }}</p>
         </template>
         <p v-if="state?.active_task" class="shared-note">当前入口有任务，请在任务结束后测试。</p>
@@ -1152,6 +1215,28 @@ onUnmounted(stopPolling)
             >
           </div>
 
+          <el-alert
+            v-if="baselineExceptionCount(target)"
+            type="warning"
+            :closable="false"
+            class="target-error"
+          >
+            <p>全量完成 · {{ target.full_exception_summary?.blocked_count || 0 }} 帖访问受限，
+              {{ target.full_exception_summary?.unresolved_count || 0 }} 帖待补采</p>
+            <div class="thread-detail">
+              <a
+                v-for="thread in baselineExceptionThreads(target)"
+                :key="thread.id"
+                :href="thread.url"
+                :title="thread.reason"
+                target="_blank"
+                rel="noopener noreferrer"
+                class="exception-link"
+              >{{ thread.title || `帖子 ${thread.id}` }}</a>
+            </div>
+            <el-button link type="primary" @click="openHistory(target)">查看完整失败详情</el-button>
+          </el-alert>
+
           <div class="facts">
             <div>
               <span>自动增量</span>
@@ -1170,13 +1255,9 @@ onUnmounted(stopPolling)
             </div>
           </div>
 
-          <el-alert
-            v-if="target.last_error"
-            :title="target.last_error"
-            type="error"
-            :closable="false"
-            class="target-error"
-          />
+          <el-alert v-if="target.last_error" type="error" :closable="false" class="target-error">
+            <CollectionVerificationError :message="target.last_error" />
+          </el-alert>
 
           <div class="card-actions">
             <el-radio-group
@@ -1302,9 +1383,11 @@ onUnmounted(stopPolling)
           }}</template>
         </el-table-column>
         <el-table-column prop="task_type" label="类型" width="110" />
-        <el-table-column label="状态" width="100">
+        <el-table-column label="状态" width="140">
           <template #default="{ row }: { row: CollectionTask }">
-            <el-tag :type="statusType[row.status]">{{ row.status }}</el-tag>
+            <el-tag :type="hasFullExceptions(row) ? 'warning' : statusType[row.status]">
+              {{ hasFullExceptions(row) ? '完成（有例外）' : row.status }}
+            </el-tag>
           </template>
         </el-table-column>
         <el-table-column label="开始" min-width="135">
@@ -1319,7 +1402,7 @@ onUnmounted(stopPolling)
         </el-table-column>
         <el-table-column label="完整性" width="100">
           <template #default="{ row }: { row: CollectionTask }">
-            {{ row.task_type === 'FULL' ? (row.completion_verified ? '通过' : '未通过') : '—' }}
+            {{ row.task_type === 'FULL' ? (hasFullExceptions(row) ? '有例外' : row.completion_verified ? '通过' : '未通过') : '—' }}
           </template>
         </el-table-column>
         <el-table-column label="操作" width="150" fixed="right">
@@ -1367,7 +1450,7 @@ onUnmounted(stopPolling)
         <el-descriptions-item label="任务">#{{ selectedTask.id }}</el-descriptions-item>
         <el-descriptions-item label="触发 / 类型 / 状态">
           {{ triggerLabels[selectedTask.trigger_type] }} / {{ selectedTask.task_type }} /
-          {{ selectedTask.status }}
+          {{ hasFullExceptions(selectedTask) ? '完成（有例外）' : selectedTask.status }}
         </el-descriptions-item>
         <el-descriptions-item label="执行阶段">{{
           collectionPhase(selectedTask)
@@ -1387,26 +1470,15 @@ onUnmounted(stopPolling)
           {{ selectedTask.failure_count }}
         </el-descriptions-item>
         <el-descriptions-item label="失败帖子及原因">
-          <template
-            v-if="
-              Array.isArray(selectedTask.verification_report?.unresolved_thread_details) &&
-              selectedTask.verification_report.unresolved_thread_details.length
-            "
-          >
-            <div
-              v-for="thread in selectedTask.verification_report.unresolved_thread_details"
-              :key="String(thread.thread_id)"
-              class="thread-detail"
-            >
-              <a
-                v-if="thread.thread_url"
-                :href="String(thread.thread_url)"
-                target="_blank"
-                rel="noopener noreferrer"
-                >帖子 {{ thread.thread_id }}</a
-              >
-              <span v-else>帖子 {{ thread.thread_id }}</span>
-              · 已尝试 {{ thread.attempts }} 次 · {{ thread.last_error || '原因未记录' }}
+          <template v-if="selectedFailedThreads.length">
+            <div v-for="thread in selectedFailedThreads" :key="thread.id" class="thread-detail">
+              <a :href="thread.url" target="_blank" rel="noopener noreferrer">
+                {{ thread.title || `帖子 ${thread.id}` }}
+              </a>
+              <span v-if="thread.title">（{{ thread.id }}）</span>
+              <span v-if="thread.attempts != null"> · 已尝试 {{ thread.attempts }} 次</span>
+              <span v-if="thread.nextReplyPage != null"> · 待采回复页 {{ thread.nextReplyPage }}</span>
+              <div>{{ thread.reason || '原因未记录' }}</div>
             </div>
           </template>
           <span v-else>无未解决的帖子级失败；请查看下方任务错误及完整性报告。</span>
@@ -1442,9 +1514,12 @@ onUnmounted(stopPolling)
         <el-descriptions-item label="采集断点">
           <pre>{{ formatReport(selectedTask.last_checkpoint) }}</pre>
         </el-descriptions-item>
-        <el-descriptions-item label="错误">{{
-          selectedTask.error_message || '—'
-        }}</el-descriptions-item>
+        <el-descriptions-item label="错误">
+          <CollectionVerificationError
+            :message="selectedTask.error_message"
+            :report="selectedTask.verification_report"
+          />
+        </el-descriptions-item>
       </el-descriptions>
     </el-dialog>
   </div>
@@ -1469,6 +1544,12 @@ onUnmounted(stopPolling)
   color: var(--el-text-color-secondary);
 }
 
+.exception-link {
+  display: inline-block;
+  margin-right: 12px;
+  color: var(--el-color-primary);
+  text-decoration: underline;
+}
 .thread-detail {
   padding: 6px 0;
   overflow-wrap: anywhere;
