@@ -65,7 +65,7 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
     permission_classes = (IsAdministrator,)
 
     def get_queryset(self):  # type: ignore[no-untyped-def]
-        return AssistantModelProfile.objects.all()
+        return AssistantModelProfile.objects.select_related("service")
 
     def list(self, request: Request, *args: Any, **kwargs: Any) -> Response:  # noqa: ARG002
         profiles = self.get_queryset()
@@ -177,8 +177,8 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
             ):
                 return Response({"detail": "模型重复或优先级无效。"}, status=status.HTTP_400_BAD_REQUEST)
             configs[model_id] = priority
-        if self.get_queryset().filter(pk__in=configs, is_active=True).count() != len(configs):
-            return Response({"detail": "模型不存在或已停用。"}, status=status.HTTP_400_BAD_REQUEST)
+        if self.get_queryset().filter(pk__in=configs).count() != len(configs):
+            return Response({"detail": "模型不存在。"}, status=status.HTTP_400_BAD_REQUEST)
         first_id = save_pool(configs)
         return Response({"assistant_model_id": first_id, "assistant_models": pool_status()})
 
@@ -214,8 +214,8 @@ class AssistantModelProfileViewSet(viewsets.ModelViewSet):
             configs[model_id] = {"concurrency": concurrency, "requests_per_minute": rpm, "priority": priority}
         if sum(item["concurrency"] for item in configs.values()) > 32:
             return Response({"detail": "总并发不能超过32。"}, status=status.HTTP_400_BAD_REQUEST)
-        if self.get_queryset().filter(pk__in=configs, is_active=True).count() != len(configs):
-            return Response({"detail": "模型不存在或已停用。"}, status=status.HTTP_400_BAD_REQUEST)
+        if self.get_queryset().filter(pk__in=configs).count() != len(configs):
+            return Response({"detail": "模型不存在。"}, status=status.HTTP_400_BAD_REQUEST)
         from django.db import transaction
 
         with transaction.atomic():
