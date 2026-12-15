@@ -104,7 +104,9 @@ class AssistantProviderClient:
                                 if not isinstance(chunk, dict):
                                     continue
                                 if chunk.get("error"):
-                                    raise AIProviderError("ASSISTANT_PROVIDER_ERROR", "Ollama stream returned an error", retriable=True)
+                                    raise AIProviderError(
+                                        "ASSISTANT_PROVIDER_ERROR", "Ollama stream returned an error", retriable=True
+                                    )
                                 message = chunk.get("message") or {}
                                 text = message.get("content") if isinstance(message, dict) else None
                                 if text:
@@ -172,7 +174,7 @@ class AssistantProviderClient:
     def _post(self, extra: dict[str, Any]) -> dict[str, Any]:
         try:
             response = httpx.post(
-                f"{self._base_url()}/chat/completions",
+                self._chat_url(),
                 headers=self._headers(),
                 json=self._request_payload(extra),
                 timeout=httpx.Timeout(self.settings.timeout_seconds, connect=min(5.0, self.settings.timeout_seconds)),
