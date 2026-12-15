@@ -118,7 +118,9 @@ async function load(): Promise<void> {
 
 function serviceError(error: unknown, fallback: string): string {
   if (!axios.isAxiosError(error)) return error instanceof Error ? error.message : fallback
-  const data = error.response?.data
+  const response = error.response?.data
+  const data =
+    response?.detail && typeof response.detail === 'object' ? response.detail : response
   const labels: Record<string, string> = {
     base_url: 'API 地址',
     name: '服务名称',
