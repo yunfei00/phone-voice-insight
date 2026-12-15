@@ -181,9 +181,7 @@ def claim_item(batch_id: int, coordinator: str, member_id: int) -> tuple[int, st
     )
     for candidate in candidates[:100]:
         # Do not repeatedly send a bad-format item to the same model while alternatives exist.
-        alternatives = (
-            _enabled_members().exclude(pk__in=candidate.attempted_members)
-        )
+        alternatives = _enabled_members().exclude(pk__in=candidate.attempted_members)
         if member_id in candidate.attempted_members and alternatives.exists():
             continue
         ReviewRecord.objects.select_for_update().get(pk=candidate.content_id)
@@ -194,9 +192,10 @@ def claim_item(batch_id: int, coordinator: str, member_id: int) -> tuple[int, st
         item = StructuredPoolItem.objects.select_for_update().get(pk=candidate.pk)
         if item.status != "PENDING":
             continue
-        if not batch.corpus_version.startswith("raw-") and StructuredManualDisposition.objects.filter(
-            content_id=item.content_id, status="EXCLUDED"
-        ).exists():
+        if (
+            not batch.corpus_version.startswith("raw-")
+            and StructuredManualDisposition.objects.filter(content_id=item.content_id, status="EXCLUDED").exists()
+        ):
             item.status = "SKIPPED"
             item.error_code = "SKIPPED_MANUAL_EXCLUDED"
             item.run = AnalysisRun.objects.create(
