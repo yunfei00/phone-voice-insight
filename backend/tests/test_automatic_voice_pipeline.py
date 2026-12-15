@@ -97,7 +97,8 @@ def test_automatic_pipeline_queues_all_raw_content(
     batch = AnalysisBatch.objects.get(pk=result.structured_batch_id)
     assert batch.corpus_version == "raw-auto-v1"
     assert set(StructuredPoolItem.objects.filter(batch=batch).values_list("content_id", flat=True)) == {
-        quality.review_id, ungoverned.pk
+        quality.review_id,
+        ungoverned.pk,
     }
     assert not GovernanceAIReview.objects.exists()
     assert queued == [batch.pk]
