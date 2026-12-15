@@ -98,7 +98,9 @@ onUnmounted(() => {
         </div>
       </div>
     </template>
-    <p v-if="scope === 'current' && resetAt">统计起点：{{ new Date(resetAt).toLocaleString() }}（重置后开始的分析）</p>
+    <p v-if="scope === 'current' && resetAt">
+      统计起点：{{ new Date(resetAt).toLocaleString() }}（重置后开始的分析）
+    </p>
     <p v-else>统计范围：历史累计</p>
     <el-alert
       v-if="error"
@@ -136,7 +138,9 @@ onUnmounted(() => {
         <template #default="{ row }">{{ row.failed_attempts?.toLocaleString() ?? '—' }}</template>
       </el-table-column>
       <el-table-column label="成功率" width="100" sortable prop="success_rate">
-        <template #default="{ row }">{{ row.success_rate == null ? '—' : row.success_rate + '%' }}</template>
+        <template #default="{ row }">{{
+          row.success_rate == null ? '—' : row.success_rate + '%'
+        }}</template>
       </el-table-column>
       <el-table-column label="Ollama 加载状态" min-width="150">
         <template #default="{ row }">
@@ -163,7 +167,9 @@ onUnmounted(() => {
         </template>
       </el-table-column>
     </el-table>
-    <p>成功处理为所选统计范围内的去重记录数；成功率按成功与失败的分析执行次数计算，不是最终任务成功率。</p>
+    <p>
+      成功处理为所选统计范围内的去重记录数；成功率按成功与失败的分析执行次数计算，不是最终任务成功率。
+    </p>
     <p>历史记录仅统计可确认归属的模型；任务暂停或 Worker 中断不计为模型分析失败。</p>
     <p>平均耗时为成功分析记录的响应耗时统计；加载状态仅查询 Ollama，不触发模型加载。</p>
   </el-card>
