@@ -164,7 +164,10 @@ async function removeProfile(profile: AssistantModelProfile): Promise<void> {
   }
   try {
     await deleteAssistantModel(profile.id)
-    if (selectedProfileId.value === profile.id) { editorOpen.value = false; selectedProfileId.value = null }
+    if (selectedProfileId.value === profile.id) {
+      editorOpen.value = false
+      selectedProfileId.value = null
+    }
     await loadAssistantModels()
     ElMessage.success('模型已删除')
   } catch (error) {
@@ -421,10 +424,11 @@ onMounted(() => {
             @change="syncStructuredOptions"
           >
             <el-option
-              v-for="item in assistantModels?.results.filter((profile) => profile.is_active && (profile.service_active !== false))"
+              v-for="item in assistantModels?.results"
               :key="item.id"
               :label="`${item.name}（${item.model}）`"
               :value="item.id"
+              :disabled="!item.is_active || item.service_active === false"
             />
           </el-select>
           <el-button type="primary" :loading="assigning" @click="assignStructuredModel"
@@ -475,10 +479,11 @@ onMounted(() => {
             @change="syncAssistantOptions"
           >
             <el-option
-              v-for="item in assistantModels?.results.filter((profile) => profile.is_active && (profile.service_active !== false))"
+              v-for="item in assistantModels?.results"
               :key="item.id"
               :label="`${item.name}（${item.provider} · ${item.model}）`"
               :value="item.id"
+              :disabled="!item.is_active || item.service_active === false"
             />
           </el-select>
           <el-button type="primary" :loading="assigning" @click="assignAssistantModel"
