@@ -185,7 +185,11 @@ async function startSharedEntry(
         : mode === 'incremental'
           ? await startIncrementalCollection(state.id)
           : await startSmartCollection(state.id)
-    ElMessage.success(`采集任务 #${result.task_id} 已提交`)
+    ElMessage.success(
+      result.status === 'SUCCESS'
+        ? `历史任务 #${result.task_id} 已完成结案，可启动增量采集`
+        : `采集任务 #${result.task_id} 已提交`,
+    )
     await loadTargets(true)
     startPolling()
   } catch {
@@ -249,6 +253,43 @@ const historyCount = ref(0)
 const historyPage = ref(1)
 const historyLoading = ref(false)
 const selectedTask = ref<CollectionTask | null>(null)
+const finalizingTaskId = ref<number | null>(null)
+
+function canFinalizeTarget(target: CollectionTargetState): boolean {
+  return (
+    auth.isAdmin &&
+    !target.active_task &&
+    !target.full_verified &&
+    Boolean(target.last_full_task) &&
+    target.last_error.startsWith('FULL_VERIFICATION_FAILED:')
+  )
+}
+
+async function finalizeExceptions(target: CollectionTargetState): Promise<void> {
+  const taskId = target.last_full_task
+  if (!taskId || !canFinalizeTarget(target) || finalizingTaskId.value !== null) return
+  try {
+    await ElMessageBox.confirm(
+      '保留异常帖子的编号、原帖链接和失败原因，不再重试。系统将核对列表页及已发现帖子，符合结案条件后建立全量基线。此操作不代表异常帖子已采集成功。',
+      '跳过异常帖子并完成',
+      { type: 'warning', confirmButtonText: '确认结案', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  finalizingTaskId.value = taskId
+  try {
+    const result = await startSmartCollection(target.id, taskId)
+    if (result.status !== 'SUCCESS') throw new Error('任务尚未完成结案')
+    ElMessage.success('全量任务已带例外完成，可正常进行增量采集')
+    await loadTargets(true)
+    if (historyTarget.value) await loadHistory()
+  } catch (error) {
+    ElMessage.error(error instanceof Error ? error.message : '结案失败，请检查任务完整性和当前状态')
+  } finally {
+    finalizingTaskId.value = null
+  }
+}
 const selectedFailedThreads = computed(() =>
   selectedTask.value
     ? failedThreads(selectedTask.value.error_message, selectedTask.value.verification_report)
@@ -926,6 +967,16 @@ onUnmounted(stopPolling)
           </el-button>
           <el-alert v-if="state.last_error" type="error" :closable="false" class="target-error">
             <CollectionVerificationError :message="state.last_error" />
+            <el-button
+              v-if="canFinalizeTarget(state)"
+              type="warning"
+              size="small"
+              :loading="finalizingTaskId === state.last_full_task"
+              :disabled="finalizingTaskId !== null"
+              @click="finalizeExceptions(state)"
+            >
+              跳过异常帖子并完成
+            </el-button>
           </el-alert>
           <p v-if="activeTask(state)?.waiting_reason">{{ activeTask(state)?.waiting_reason }}</p>
         </template>
@@ -1257,6 +1308,16 @@ onUnmounted(stopPolling)
 
           <el-alert v-if="target.last_error" type="error" :closable="false" class="target-error">
             <CollectionVerificationError :message="target.last_error" />
+            <el-button
+              v-if="canFinalizeTarget(target)"
+              type="warning"
+              size="small"
+              :loading="finalizingTaskId === target.last_full_task"
+              :disabled="finalizingTaskId !== null"
+              @click="finalizeExceptions(target)"
+            >
+              跳过异常帖子并完成
+            </el-button>
           </el-alert>
 
           <div class="card-actions">
