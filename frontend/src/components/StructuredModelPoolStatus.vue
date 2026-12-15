@@ -83,7 +83,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <el-card v-if="models.length || resetting || refreshing" shadow="never">
+  <el-card v-if="models.length || resetting || refreshing || error" shadow="never">
     <template #header>
       <div class="pool-header">
         <strong>多模型运行状态</strong>
