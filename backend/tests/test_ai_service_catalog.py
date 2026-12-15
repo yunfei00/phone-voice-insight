@@ -115,15 +115,19 @@ def test_ollama_service_save_reports_unapproved_lan_host(api_client: APIClient) 
             format="json",
         )
     assert response.status_code == 400
-    assert "ASSISTANT_AI_PRIVATE_HOST_ALLOWLIST" in str(response.data["base_url"])
+    assert "ASSISTANT_AI_PRIVATE_HOST_ALLOWLIST" in str(response.data["detail"]["base_url"])
 
 
 @pytest.mark.django_db
 @override_settings(ASSISTANT_AI_PRIVATE_HOST_ALLOWLIST=["192.168.1.100"])
 def test_ollama_save_without_model_and_discover_without_inference(api_client: APIClient) -> None:
-    with patch.object(
-        socket, "getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.100", 11434))]
-    ), patch("httpx.post") as post, patch("httpx.get") as get:
+    with (
+        patch.object(
+            socket, "getaddrinfo", return_value=[(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.100", 11434))]
+        ),
+        patch("httpx.post") as post,
+        patch("httpx.get") as get,
+    ):
         response = api_client.post(
             BASE,
             {"name": "Local Ollama", "provider": "ollama", "base_url": "http://192.168.1.100:11434"},
