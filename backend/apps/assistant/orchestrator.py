@@ -372,7 +372,8 @@ class AssistantOrchestrator:
                 try:
                     attempt_deadline = self._activate(profile, len(self.profiles) - index, planning=False)
                     for chunk, current_usage in self.client.stream_summary(
-                        summary_messages, cancelled=lambda: self._cancelled() or time.monotonic() >= attempt_deadline
+                        summary_messages,
+                        cancelled=lambda deadline=attempt_deadline: self._cancelled() or time.monotonic() >= deadline,
                     ):
                         if current_usage is not None:
                             usage = current_usage
