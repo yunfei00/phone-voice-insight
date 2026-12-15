@@ -383,6 +383,12 @@ class StructuredManualDisposition(TimeStampedModel):
     reviewed_at = models.DateTimeField(null=True, blank=True)
 
 
+class StructuredPoolStatistics(models.Model):
+    """Global, durable observation window; resetting never mutates analysis records."""
+
+    reset_at = models.DateTimeField(null=True, blank=True)
+
+
 class StructuredPoolMember(models.Model):
     """Administrator-selected profile with independent capacity and health state."""
 
