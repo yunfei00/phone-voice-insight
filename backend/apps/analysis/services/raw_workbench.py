@@ -14,10 +14,11 @@ from apps.analysis.models import (
     AnalysisBatchStatus,
     AnalysisRun,
     StructuredPoolItem,
+    StructuredPoolMember,
     StructuredRunStatus,
 )
 from apps.analysis.services.model_pool import pool_configured, prepare_pool_batch
-from apps.reviews.models import ReviewRecord, VoiceAutomationSetting
+from apps.reviews.models import PendingHonorReview, ReviewRecord, VoiceAutomationSetting
 
 logger = logging.getLogger(__name__)
 RAW_VERSION = "raw-analysis-v1"
@@ -42,6 +43,13 @@ def completed_ids() -> QuerySet:
 def pending_records(product_id: int | None = None, brand_id: int | None = None) -> QuerySet[ReviewRecord]:
     # Previously keyword-excluded and never-governed rows are intentionally included.
     return raw_records(product_id, brand_id).exclude(pk__in=completed_ids())
+
+
+def automatic_candidates() -> QuerySet[ReviewRecord]:
+    exhausted = StructuredPoolItem.objects.filter(
+        status="FAILED", batch__corpus_version__in=(RAW_VERSION, RAW_AUTO_VERSION)
+    ).values("content_id")
+    return pending_records().exclude(pk__in=exhausted)
 
 
 def active_batches() -> QuerySet[AnalysisBatch]:
@@ -69,6 +77,7 @@ def raw_progress(product_id: int | None, brand_id: int | None) -> dict[str, Any]
         "active_batch_count": scoped.count(),
         "running": queued.filter(status="RUNNING").count(),
         "queued": queued.filter(status="PENDING").count(),
+        "unassigned_count": PendingHonorReview.objects.count() if product_id is None and brand_id is None else 0,
     }
 
 
@@ -83,7 +92,7 @@ def enqueue_raw_batches(
 ) -> dict[str, Any]:
     from apps.analysis.tasks import run_structured_pool_cycle
 
-    if not pool_configured():
+    if not pool_configured() or not StructuredPoolMember.objects.filter(enabled=True).exists():
         return {"queued": 0, "error_code": "AI_NOT_CONFIGURED"}
     # Serialize manual and automatic admissions. Never queue duplicates for another admin.
     lock_key = "structured-raw-admission"
@@ -95,15 +104,15 @@ def enqueue_raw_batches(
             VoiceAutomationSetting.objects.select_for_update().get(pk=1)
             if active_batches().exists():
                 return {"queued": 0, "error_code": "ANALYSIS_ALREADY_RUNNING"}
-            records = pending_records(product_id, brand_id)
+            if automatic and not VoiceAutomationSetting.objects.get(pk=1).enabled:
+                return {"queued": 0, "error_code": "DISABLED"}
+            records = (
+                automatic_candidates().filter(pk__in=raw_records(product_id, brand_id).values("pk"))
+                if automatic
+                else pending_records(product_id, brand_id)
+            )
             if source_id is not None:
                 records = records.filter(source_id=source_id)
-            if automatic:
-                # Automatic retries are bounded; an explicit Start retries failed rows.
-                exhausted = StructuredPoolItem.objects.filter(
-                    status="FAILED", batch__corpus_version__in=(RAW_VERSION, RAW_AUTO_VERSION)
-                ).values("content_id")
-                records = records.exclude(pk__in=exhausted)
             pairs = records.order_by().values_list("product_id", "source_id").distinct()
             if automatic:
                 pairs = pairs.order_by("product_id", "source_id")[:1]
