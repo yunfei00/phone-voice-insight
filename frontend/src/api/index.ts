@@ -933,9 +933,18 @@ export const selectStructuredModel = async (models: StructuredModelPoolConfig[])
   await apiClient.post('/assistant/models/select-structured/', { models })
 }
 
-export const getStructuredModelPool = async (): Promise<{ models: StructuredModelPoolStatus[] }> =>
-  (await apiClient.get<{ models: StructuredModelPoolStatus[] }>('/structured-batches/model-pool/'))
-    .data
+export interface StructuredModelPoolResponse {
+  models: StructuredModelPoolStatus[]
+  reset_at: string | null
+}
+
+export const getStructuredModelPool = async (
+  scope: 'current' | 'history' = 'current',
+): Promise<StructuredModelPoolResponse> =>
+  (await apiClient.get<StructuredModelPoolResponse>('/structured-batches/model-pool/', { params: { scope } })).data
+
+export const resetStructuredModelStatistics = async (): Promise<{ reset_at: string }> =>
+  (await apiClient.post<{ reset_at: string }>('/structured-batches/reset-model-statistics/')).data
 
 export const getAIModelServices = async (): Promise<AIModelService[]> =>
   (await apiClient.get<AIModelService[]>('/assistant/models/services/')).data
