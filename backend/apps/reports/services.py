@@ -385,9 +385,9 @@ def product_summaries(params: Mapping[str, Any]) -> list[dict[str, Any]]:
     valid_counts = {
         row["product_id"]: row["count"]
         for row in valid_feedback_reviews(params)
-        .filter(review__product_id__in=product_ids)
+        .filter(product_id__in=product_ids)
         .values("product_id")
-        .annotate(count=Count("review_id", distinct=True))
+        .annotate(count=Count("id", distinct=True))
     }
     analyzed_counts = {
         row["product_id"]: row["count"]
@@ -583,8 +583,6 @@ def generate_report(
 def today_token_usage() -> int:
     today = timezone.localdate()
     start = timezone.make_aware(datetime.combine(today, time.min), timezone.get_current_timezone())
-    governance = ReviewQuality.objects.none()  # keeps imports and query construction explicit for type checking
-    del governance
     from apps.reviews.models import GovernanceAIBatch
 
     governance_tokens = sum(
