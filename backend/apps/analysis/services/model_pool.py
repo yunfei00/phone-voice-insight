@@ -20,7 +20,7 @@ from ai.providers import (
 )
 from ai.schemas.review_analysis import ReviewAnalysisInput
 from django.db import close_old_connections, connection, transaction
-from django.db.models import Count, Q, Sum
+from django.db.models import Avg, Count, OuterRef, Q, Subquery, Sum
 from django.utils import timezone
 
 from apps.analysis.models import (
@@ -34,6 +34,7 @@ from apps.analysis.models import (
 )
 from apps.analysis.services.structured_engine import analyze_content
 from apps.assistant.models import AIModelService, AssistantModelSelection
+from apps.assistant.ollama_status import loaded_statuses
 from apps.assistant.service_health import mark_service_failed, service_cooling
 from apps.reviews.models import ReviewRecord
 
@@ -295,6 +296,8 @@ def _provider(member: StructuredPoolMember, claim: tuple[int, str], rpm: int) ->
             timeout_seconds=profile.timeout_seconds,
             temperature=float(profile.temperature),
             max_output_tokens=profile.max_output_tokens,
+            ollama_keep_alive=profile.effective_ollama_keep_alive,
+            ollama_num_ctx=profile.effective_ollama_num_ctx,
         )
     )
     return RateLimitedProvider(provider, member.pk, claim, rpm)
@@ -526,6 +529,12 @@ def member_status_rows() -> list[dict[str, Any]]:
         .order_by("priority", "id")
     )
     profile_ids = [member.profile_id for member in members]
+    loaded = loaded_statuses([member.profile for member in members])
+    latest_failure = (
+        AnalysisRun.objects.filter(pool_profile_id=OuterRef("pool_profile_id"), status=StructuredRunStatus.FAILED)
+        .exclude(error_code__startswith="POOL_")
+        .order_by("-pk")
+    )
     counts = {
         row["pool_profile_id"]: row
         for row in AnalysisRun.objects.filter(pool_profile_id__in=profile_ids)
@@ -534,6 +543,8 @@ def member_status_rows() -> list[dict[str, Any]]:
         .annotate(
             processed_count=Count("content_id", distinct=True, filter=Q(status__in=SUCCESS_RUNS)),
             successful_attempts=Count("pk", filter=Q(status__in=SUCCESS_RUNS)),
+            average_latency_ms=Avg("latency_ms", filter=Q(status__in=SUCCESS_RUNS)),
+            last_error_detail=Subquery(latest_failure.values("error_message")[:1]),
             failed_attempts=Count(
                 "pk",
                 filter=Q(status=StructuredRunStatus.FAILED)
@@ -578,6 +589,12 @@ def member_status_rows() -> list[dict[str, Any]]:
                 "processed_count": stats.get("processed_count", 0),
                 "successful_attempts": stats.get("successful_attempts", 0),
                 "failed_attempts": stats.get("failed_attempts", 0),
+                "average_latency_ms": stats.get("average_latency_ms"),
+                "last_error_detail": stats.get("last_error_detail") or "",
+                "ollama_keep_alive": member.profile.effective_ollama_keep_alive
+                if member.profile.provider == "ollama"
+                else None,
+                **loaded.get(member.profile_id, {}),
                 "last_error": member.last_error,
                 "cooldown_until": member.cooldown_until,
                 "last_success_at": member.last_success_at,

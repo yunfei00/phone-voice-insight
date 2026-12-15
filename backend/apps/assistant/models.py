@@ -10,6 +10,15 @@ from pgvector.django import VectorField  # type: ignore[import-untyped]
 from apps.accounts.models import AIProviderName, AIThinkingMode
 from apps.common.models import TimeStampedModel
 
+OLLAMA_KEEP_ALIVE_CHOICES = (
+    ("default", "Server default"),
+    ("10m", "10 minutes"),
+    ("30m", "30 minutes"),
+    ("1h", "1 hour"),
+    ("-1", "Keep loaded"),
+    ("0", "Unload immediately"),
+)
+
 
 class AIModelService(TimeStampedModel):
     """Shared endpoint and credential for a group of independently tuned models."""
@@ -21,6 +30,8 @@ class AIModelService(TimeStampedModel):
     api_key_ciphertext = models.TextField(blank=True)
     api_key_last4 = models.CharField(max_length=4, blank=True)
     name_prefix = models.CharField(max_length=60, blank=True)
+    ollama_keep_alive = models.CharField(max_length=10, choices=OLLAMA_KEEP_ALIVE_CHOICES, default="10m")
+    ollama_num_ctx = models.PositiveIntegerField(default=0, validators=(MaxValueValidator(262144),))
     is_active = models.BooleanField(default=True)
     thinking_mode = models.CharField(max_length=10, choices=AIThinkingMode.choices, blank=True)
     temperature = models.DecimalField(
@@ -54,6 +65,10 @@ class AssistantModelProfile(TimeStampedModel):
         AIModelService, on_delete=models.SET_NULL, null=True, blank=True, related_name="profiles"
     )
     automatic_name = models.BooleanField(default=False)
+    ollama_keep_alive = models.CharField(max_length=10, choices=OLLAMA_KEEP_ALIVE_CHOICES, blank=True, default="")
+    ollama_num_ctx = models.PositiveIntegerField(
+        null=True, blank=True, default=None, validators=(MaxValueValidator(262144),)
+    )
 
     user = models.ForeignKey(
         settings.AUTH_USER_MODEL,
@@ -100,6 +115,16 @@ class AssistantModelProfile(TimeStampedModel):
         from apps.accounts.crypto import decrypt_credential
 
         return decrypt_credential(self.api_key_ciphertext)
+
+    @property
+    def effective_ollama_keep_alive(self) -> str:
+        return self.ollama_keep_alive or (self.service.ollama_keep_alive if self.service else "10m")
+
+    @property
+    def effective_ollama_num_ctx(self) -> int:
+        if self.ollama_num_ctx is not None:
+            return self.ollama_num_ctx
+        return self.service.ollama_num_ctx if self.service else 0
 
     @property
     def available(self) -> bool:

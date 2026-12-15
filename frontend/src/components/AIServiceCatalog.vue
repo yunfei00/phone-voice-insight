@@ -55,6 +55,8 @@ const form = reactive<AIModelServicePayload>({
   base_url: '',
   api_key: '',
   name_prefix: '',
+  ollama_keep_alive: '10m',
+  ollama_num_ctx: 0,
   is_active: true,
   thinking_mode: '',
   temperature: 0,
@@ -74,6 +76,8 @@ function choose(service?: AIModelService): void {
           base_url: service.base_url,
           api_key: '',
           name_prefix: service.name_prefix,
+          ollama_keep_alive: service.ollama_keep_alive ?? '10m',
+          ollama_num_ctx: service.ollama_num_ctx ?? 0,
           is_active: service.is_active,
           thinking_mode: service.thinking_mode,
           temperature: Number(service.temperature),
@@ -86,6 +90,8 @@ function choose(service?: AIModelService): void {
           base_url: '',
           api_key: '',
           name_prefix: '',
+          ollama_keep_alive: '10m',
+          ollama_num_ctx: 0,
           is_active: true,
           thinking_mode: '',
           temperature: 0,
@@ -275,6 +281,27 @@ onMounted(load)
               autocomplete="new-password"
               :placeholder="selectedService?.api_key_masked || '请输入 Key'"
             />
+          </el-form-item>
+          <el-form-item v-if="form.provider === 'ollama'" label="默认模型驻留策略">
+            <el-select v-model="form.ollama_keep_alive">
+              <el-option label="空闲10分钟后卸载" value="10m" />
+              <el-option label="空闲30分钟后卸载" value="30m" />
+              <el-option label="空闲1小时后卸载" value="1h" />
+              <el-option label="永久常驻" value="-1" />
+              <el-option label="使用后立即卸载" value="0" />
+              <el-option label="跟随服务器默认" value="default" />
+            </el-select>
+          </el-form-item>
+          <el-form-item v-if="form.provider === 'ollama'" label="默认上下文长度">
+            <el-select v-model="form.ollama_num_ctx">
+              <el-option label="跟随服务器默认" :value="0" />
+              <el-option
+                v-for="size in [4096, 8192, 16384, 32768, 65536]"
+                :key="size"
+                :label="String(size)"
+                :value="size"
+              />
+            </el-select>
           </el-form-item>
           <el-form-item label="启用服务"><el-switch v-model="form.is_active" /></el-form-item>
         </div>

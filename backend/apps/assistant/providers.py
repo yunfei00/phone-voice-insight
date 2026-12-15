@@ -9,6 +9,7 @@ from typing import Any
 
 import httpx
 from ai.providers.base import AIProviderError
+from ai.providers.ollama import native_payload, native_to_completion, ollama_root, safe_server_detail
 
 
 @dataclass(frozen=True)
@@ -21,6 +22,8 @@ class AssistantProviderSettings:
     timeout_seconds: int
     temperature: float
     max_output_tokens: int
+    ollama_keep_alive: str = "10m"
+    ollama_num_ctx: int = 0
 
 
 @dataclass(frozen=True)
@@ -74,6 +77,7 @@ class AssistantProviderClient:
             for item in messages
         ]
         request = self._request_payload({"messages": summary_messages, "stream": True})
+        native = self.settings.provider == "ollama"
         try:
             with httpx.Client(
                 trust_env=False,
@@ -82,16 +86,38 @@ class AssistantProviderClient:
             ) as client:
                 with client.stream(
                     "POST",
-                    f"{self._base_url()}/chat/completions",
+                    self._chat_url(),
                     headers=self._headers(),
                     json=request,
                 ) as response:
+                    if response.status_code >= 300:
+                        response.read()
                     self._raise_for_status(response)
                     usage: dict[str, Any] = {}
                     finished = False
                     for line in response.iter_lines():
                         if cancelled():
                             return
+                        if native:
+                            try:
+                                chunk = json.loads(line)
+                                if not isinstance(chunk, dict):
+                                    continue
+                                if chunk.get("error"):
+                                    raise AIProviderError(
+                                        "ASSISTANT_PROVIDER_ERROR", "Ollama stream returned an error", retriable=True
+                                    )
+                                message = chunk.get("message") or {}
+                                text = message.get("content") if isinstance(message, dict) else None
+                                if text:
+                                    yield str(text), None
+                                if chunk.get("done") is True:
+                                    usage.update(native_to_completion(chunk)["usage"])
+                                    finished = True
+                                    break
+                            except (json.JSONDecodeError, TypeError, AttributeError):
+                                continue
+                            continue
                         if not line.startswith("data:"):
                             continue
                         data = line[5:].strip()
@@ -148,7 +174,7 @@ class AssistantProviderClient:
     def _post(self, extra: dict[str, Any]) -> dict[str, Any]:
         try:
             response = httpx.post(
-                f"{self._base_url()}/chat/completions",
+                self._chat_url(),
                 headers=self._headers(),
                 json=self._request_payload(extra),
                 timeout=httpx.Timeout(self.settings.timeout_seconds, connect=min(5.0, self.settings.timeout_seconds)),
@@ -166,11 +192,23 @@ class AssistantProviderClient:
             payload = response.json()
             if not isinstance(payload, dict):
                 raise ValueError("Invalid response object")
-            return payload
+            return native_to_completion(payload) if self.settings.provider == "ollama" else payload
         except ValueError as exc:
             raise AIProviderError("ASSISTANT_RESPONSE_INVALID", "模型返回的不是合法 JSON。") from exc
 
     def _request_payload(self, extra: dict[str, Any]) -> dict[str, Any]:
+        if self.settings.provider == "ollama":
+            return native_payload(
+                model=self.settings.model,
+                messages=extra["messages"],
+                temperature=self.settings.temperature,
+                max_tokens=extra.get("max_tokens", self.settings.max_output_tokens),
+                thinking_mode=self.settings.thinking_mode,
+                keep_alive=self.settings.ollama_keep_alive,
+                num_ctx=self.settings.ollama_num_ctx,
+                stream=extra.get("stream", False),
+                tools=extra.get("tools"),
+            )
         payload = {
             "model": self.settings.model,
             "temperature": self.settings.temperature,
@@ -180,6 +218,11 @@ class AssistantProviderClient:
         if self.settings.thinking_mode:
             payload["thinking"] = {"type": self.settings.thinking_mode}
         return payload
+
+    def _chat_url(self) -> str:
+        if self.settings.provider == "ollama":
+            return f"{ollama_root(self.settings.base_url)}/api/chat"
+        return f"{self._base_url()}/chat/completions"
 
     def _base_url(self) -> str:
         base = self.settings.base_url.rstrip("/")
@@ -203,7 +246,9 @@ class AssistantProviderClient:
         if response.status_code >= 300:
             raise AIProviderError(
                 "ASSISTANT_PROVIDER_ERROR",
-                f"模型服务返回 HTTP {response.status_code}。",
+                safe_server_detail(response)
+                if response.status_code >= 500
+                else f"模型服务返回 HTTP {response.status_code}。",
                 http_status=response.status_code,
                 retriable=response.status_code >= 500,
             )

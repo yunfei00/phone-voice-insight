@@ -34,6 +34,8 @@ const selectedProfileId = ref<number | null>(null)
 const tab = ref('services')
 const editorOpen = ref(false)
 const automaticName = ref(false)
+const ollamaKeepAlive = ref<AssistantModelProfile['ollama_keep_alive']>('')
+const ollamaNumCtx = ref<number | null>(null)
 const managedProfile = computed(
   () =>
     assistantModels.value?.results.find((item) => item.id === selectedProfileId.value)
@@ -137,6 +139,8 @@ async function loadConfiguration(): Promise<void> {
 
 function editProfile(profile: AssistantModelProfile): void {
   automaticName.value = Boolean(profile.automatic_name)
+  ollamaKeepAlive.value = profile.ollama_keep_alive ?? ''
+  ollamaNumCtx.value = profile.ollama_num_ctx ?? null
   editorOpen.value = true
   availableModels.value = []
   displayName.value = profile.name
@@ -255,6 +259,9 @@ async function saveConfiguration(): Promise<boolean> {
         ...payload,
         name: displayName.value.trim() || payload.model.trim(),
         automatic_name: automaticName.value,
+        ...(payload.provider === 'ollama'
+          ? { ollama_keep_alive: ollamaKeepAlive.value, ollama_num_ctx: ollamaNumCtx.value }
+          : {}),
       }
       const saved = selectedProfileId.value
         ? await updateAssistantModel(selectedProfileId.value, profilePayload)
@@ -620,6 +627,31 @@ onMounted(() => {
           </el-form-item>
           <el-form-item label="最大输出 Tokens">
             <el-input-number v-model="form.max_output_tokens" :min="128" :max="32768" :step="128" />
+          </el-form-item>
+        </div>
+        <div v-if="form.provider === 'ollama' && selectedProfileId !== null" class="advanced-grid">
+          <el-form-item label="模型驻留策略">
+            <el-select v-model="ollamaKeepAlive">
+              <el-option label="继承服务默认（未分组默认10分钟）" value="" />
+              <el-option label="空闲10分钟后卸载" value="10m" />
+              <el-option label="空闲30分钟后卸载" value="30m" />
+              <el-option label="空闲1小时后卸载" value="1h" />
+              <el-option label="永久常驻" value="-1" />
+              <el-option label="使用后立即卸载" value="0" />
+              <el-option label="跟随服务器默认" value="default" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="上下文长度">
+            <el-select v-model="ollamaNumCtx" :empty-values="[]" :value-on-clear="null">
+              <el-option label="继承服务默认" :value="null" />
+              <el-option label="跟随服务器默认" :value="0" />
+              <el-option
+                v-for="size in [4096, 8192, 16384, 32768, 65536]"
+                :key="size"
+                :label="String(size)"
+                :value="size"
+              />
+            </el-select>
           </el-form-item>
         </div>
         <el-form-item label="启用配置">

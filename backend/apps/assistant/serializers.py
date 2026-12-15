@@ -17,6 +17,8 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
     api_key = serializers.CharField(write_only=True, required=False, allow_blank=False, trim_whitespace=True)
     service_id = serializers.IntegerField(read_only=True, allow_null=True)
     service_active = serializers.SerializerMethodField()
+    effective_ollama_keep_alive = serializers.CharField(read_only=True)
+    effective_ollama_num_ctx = serializers.IntegerField(read_only=True)
     api_key_configured = serializers.SerializerMethodField()
     api_key_masked = serializers.SerializerMethodField()
 
@@ -28,6 +30,10 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
             "service_id",
             "service_active",
             "automatic_name",
+            "ollama_keep_alive",
+            "ollama_num_ctx",
+            "effective_ollama_keep_alive",
+            "effective_ollama_num_ctx",
             "provider",
             "base_url",
             "model",

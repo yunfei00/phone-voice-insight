@@ -190,7 +190,7 @@ class OpenAICompatibleProvider(AIProvider):
         if response.status_code >= 500:
             raise AIProviderError(
                 "AI_PROVIDER_5XX",
-                "AI provider returned a server error",
+                f"AI provider returned HTTP {response.status_code} server error",
                 retriable=True,
                 http_status=response.status_code,
                 request_id=request_id,

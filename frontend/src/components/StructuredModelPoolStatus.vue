@@ -80,9 +80,33 @@ onUnmounted(() => {
       <el-table-column label="失败次数" width="100" sortable prop="failed_attempts">
         <template #default="{ row }">{{ row.failed_attempts?.toLocaleString() ?? '—' }}</template>
       </el-table-column>
-      <el-table-column prop="last_error" label="最近异常" min-width="160" show-overflow-tooltip />
+      <el-table-column label="Ollama 加载状态" min-width="150">
+        <template #default="{ row }">
+          <span v-if="!row.ollama_keep_alive">—</span>
+          <span v-else-if="row.ollama_loaded == null">状态未知</span>
+          <span v-else-if="!row.ollama_loaded">未加载</span>
+          <span v-else
+            >已加载{{
+              row.ollama_gpu_percent == null ? '' : ' · GPU ' + row.ollama_gpu_percent + '%'
+            }}</span
+          >
+        </template>
+      </el-table-column>
+      <el-table-column label="平均耗时" width="110" prop="average_latency_ms" sortable>
+        <template #default="{ row }">
+          {{
+            row.average_latency_ms == null ? '—' : (row.average_latency_ms / 1000).toFixed(1) + ' s'
+          }}
+        </template>
+      </el-table-column>
+      <el-table-column label="最近异常" min-width="220" show-overflow-tooltip>
+        <template #default="{ row }">
+          {{ [row.last_error, row.last_error_detail].filter(Boolean).join(' · ') || '—' }}
+        </template>
+      </el-table-column>
     </el-table>
     <p>已处理为该模型累计成功分析的去重记录数，失败次数含失败后重试的分析尝试。</p>
     <p>历史记录仅统计可确认归属的模型；任务暂停或 Worker 中断不计为模型分析失败。</p>
+    <p>平均耗时为成功分析记录的响应耗时统计；加载状态仅查询 Ollama，不触发模型加载。</p>
   </el-card>
 </template>

@@ -53,6 +53,8 @@ class AIModelServiceSerializer(serializers.ModelSerializer):
             "api_key",
             "api_key_masked",
             "name_prefix",
+            "ollama_keep_alive",
+            "ollama_num_ctx",
             "is_active",
             "thinking_mode",
             "temperature",
