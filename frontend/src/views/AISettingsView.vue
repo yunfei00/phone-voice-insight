@@ -34,7 +34,11 @@ const selectedProfileId = ref<number | null>(null)
 const tab = ref('services')
 const editorOpen = ref(false)
 const automaticName = ref(false)
-const managedProfile = computed(() => assistantModels.value?.results.find((item) => item.id === selectedProfileId.value)?.service_id != null)
+const managedProfile = computed(
+  () =>
+    assistantModels.value?.results.find((item) => item.id === selectedProfileId.value)
+      ?.service_id != null,
+)
 const assistantSelection = ref<number[]>([])
 const assistantOptions = reactive<Record<number, AssistantModelPoolConfig>>({})
 function syncAssistantOptions(ids: number[]): void {
@@ -412,241 +416,249 @@ onMounted(() => {
       @personal="choosePersonal"
     />
     <section v-if="auth.isAdmin && tab === 'structured'" class="panel pool-panel">
-        <h3>AI 结构化分析 / AI 任务中心使用模型</h3>
-        <div class="model-actions">
-          <el-select
-            v-model="structuredSelection"
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
-            placeholder="选择一个或多个分析模型"
-            style="width: 100%"
-            @change="syncStructuredOptions"
-          >
-            <el-option
-              v-for="item in assistantModels?.results"
-              :key="item.id"
-              :label="`${item.name}（${item.model}）`"
-              :value="item.id"
-              :disabled="!item.is_active || item.service_active === false"
+      <h3>AI 结构化分析 / AI 任务中心使用模型</h3>
+      <div class="model-actions">
+        <el-select
+          v-model="structuredSelection"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          placeholder="选择一个或多个分析模型"
+          style="width: 100%"
+          @change="syncStructuredOptions"
+        >
+          <el-option
+            v-for="item in assistantModels?.results"
+            :key="item.id"
+            :label="`${item.name}（${item.model}）`"
+            :value="item.id"
+            :disabled="!item.is_active || item.service_active === false"
+          />
+        </el-select>
+        <el-button type="primary" :loading="assigning" @click="assignStructuredModel"
+          >保存分析模型池</el-button
+        >
+      </div>
+      <p>可用模型动态领取任务，离线或限流时自动冷却并切换其他已选模型。</p>
+      <p>
+        已选 {{ structuredSelection.length }} 个模型，总并发 {{ totalPoolConcurrency }}（上限32）。
+      </p>
+      <div v-for="id in structuredSelection" :key="id" class="pool-member-config">
+        <template v-if="structuredOptions[id]">
+          <strong>{{ assistantModels?.results.find((item) => item.id === id)?.name || id }}</strong>
+          <label>
+            并发数
+            <el-input-number
+              v-model="structuredOptions[id].concurrency"
+              :min="1"
+              :max="8"
+              size="small"
             />
-          </el-select>
-          <el-button type="primary" :loading="assigning" @click="assignStructuredModel"
-            >保存分析模型池</el-button
-          >
-        </div>
-        <p>可用模型动态领取任务，离线或限流时自动冷却并切换其他已选模型。</p>
-        <p>
-          已选 {{ structuredSelection.length }} 个模型，总并发
-          {{ totalPoolConcurrency }}（上限32）。
-        </p>
-        <div v-for="id in structuredSelection" :key="id" class="pool-member-config">
-          <template v-if="structuredOptions[id]">
-            <strong>{{
-              assistantModels?.results.find((item) => item.id === id)?.name || id
-            }}</strong>
-            <label>
-              并发数
-              <el-input-number
-                v-model="structuredOptions[id].concurrency"
-                :min="1"
-                :max="8"
-                size="small"
-              />
-            </label>
-            <label>
-              每分钟请求上限
-              <el-input-number
-                v-model="structuredOptions[id].requests_per_minute"
-                :min="1"
-                :max="120"
-                size="small"
-              />
-            </label>
-          </template>
-        </div>
+          </label>
+          <label>
+            每分钟请求上限
+            <el-input-number
+              v-model="structuredOptions[id].requests_per_minute"
+              :min="1"
+              :max="120"
+              size="small"
+            />
+          </label>
+        </template>
+      </div>
     </section>
     <section v-if="auth.isAdmin && tab === 'assistant'" class="panel pool-panel">
-        <h3>智能助手模型池</h3>
-        <div class="model-actions">
+      <h3>智能助手模型池</h3>
+      <div class="model-actions">
+        <el-select
+          v-model="assistantSelection"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          placeholder="选择主模型和备用模型"
+          style="width: 100%"
+          @change="syncAssistantOptions"
+        >
+          <el-option
+            v-for="item in assistantModels?.results"
+            :key="item.id"
+            :label="`${item.name}（${item.provider} · ${item.model}）`"
+            :value="item.id"
+            :disabled="!item.is_active || item.service_active === false"
+          />
+        </el-select>
+        <el-button type="primary" :loading="assigning" @click="assignAssistantModel"
+          >保存助手模型池</el-button
+        >
+      </div>
+      <p>优先级数字越小越优先；相同优先级按选择顺序。失败模型暂时冷却 60 秒，后续自动恢复尝试。</p>
+      <div v-for="id in assistantSelection" :key="id" class="pool-member-config">
+        <template v-if="assistantOptions[id]">
+          <strong>{{ assistantModelName(id) }}</strong>
+          <label>
+            优先级
+            <el-input-number
+              v-model="assistantOptions[id].priority"
+              :min="1"
+              :max="1000"
+              :precision="0"
+              size="small"
+            />
+          </label>
+          <el-tag v-if="assistantCoolingDown(id)" type="warning">暂时冷却</el-tag>
+        </template>
+      </div>
+    </section>
+    <component
+      :is="auth.isAdmin ? ElDialog : 'section'"
+      v-model="editorOpen"
+      class="panel settings-panel"
+      width="min(760px, 94vw)"
+      :title="selectedProfileId === null ? '个人默认模型' : '编辑模型'"
+    >
+      <h2 v-if="!auth.isAdmin">
+        {{
+          selectedProfileId === null
+            ? '个人默认模型'
+            : selectedProfileId === 0
+              ? '新增模型'
+              : '编辑模型'
+        }}
+      </h2>
+      <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
+        <el-alert
+          v-if="managedProfile"
+          title="接口地址及 Key 由所属服务统一管理"
+          type="info"
+          :closable="false"
+        />
+        <el-form-item label="接口类型">
+          <el-select v-model="form.provider" :disabled="managedProfile">
+            <el-option label="OpenAI 兼容接口" value="openai_compatible" />
+            <el-option label="本地 Ollama" value="ollama" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="API 地址" prop="base_url">
+          <el-input
+            v-model="form.base_url"
+            :disabled="managedProfile"
+            :placeholder="
+              form.provider === 'ollama'
+                ? 'http://host.docker.internal:11434'
+                : 'https://api.deepseek.com'
+            "
+          />
+        </el-form-item>
+        <el-form-item
+          v-if="!managedProfile && form.provider !== 'ollama'"
+          label="API Key"
+          prop="api_key"
+        >
+          <el-input
+            v-model="form.api_key"
+            type="password"
+            show-password
+            autocomplete="new-password"
+            :placeholder="maskedKey || '请输入 API Key'"
+          />
+        </el-form-item>
+        <el-form-item v-if="managedProfile" label="自动命名（继承服务前缀）"
+          ><el-switch v-model="automaticName"
+        /></el-form-item>
+        <el-form-item v-if="selectedProfileId !== null" label="显示名称（可选）">
+          <el-input
+            v-model="displayName"
+            :disabled="managedProfile && automaticName"
+            :placeholder="form.model || '默认使用实际模型名称'"
+            maxlength="80"
+          />
+          <div class="field-hint">关闭自动命名后可单独修改显示名称，不影响实际模型标识。</div>
+        </el-form-item>
+        <el-form-item label="实际模型名称" prop="model">
           <el-select
-            v-model="assistantSelection"
-            multiple
-            collapse-tags
-            collapse-tags-tooltip
-            placeholder="选择主模型和备用模型"
-            style="width: 100%"
-            @change="syncAssistantOptions"
+            v-if="form.provider === 'ollama' || availableModels.length"
+            v-model="form.model"
+            filterable
+            allow-create
+            default-first-option
+            placeholder="选择已安装模型或输入模型名称"
           >
             <el-option
-              v-for="item in assistantModels?.results"
-              :key="item.id"
-              :label="`${item.name}（${item.provider} · ${item.model}）`"
-              :value="item.id"
-              :disabled="!item.is_active || item.service_active === false"
+              v-for="name in [...new Set([...ollamaModels, ...availableModels])]"
+              :key="name"
+              :label="name"
+              :value="name"
             />
           </el-select>
-          <el-button type="primary" :loading="assigning" @click="assignAssistantModel"
-            >保存助手模型池</el-button
+          <el-input v-else v-model="form.model" placeholder="例如 deepseek-flash" />
+          <el-button
+            v-if="selectedProfileId !== null"
+            :loading="discovering"
+            @click="fetchAvailableModels"
+            >获取模型列表</el-button
+          >
+          <el-button
+            v-if="form.provider === 'ollama' && selectedProfileId === null"
+            :loading="discovering"
+            @click="discoverOllamaModels"
+            >保存并获取本地模型列表</el-button
+          >
+        </el-form-item>
+        <div class="advanced-grid">
+          <el-form-item label="思考模式">
+            <el-select v-model="form.thinking_mode">
+              <el-option label="跟随模型默认" value="" />
+              <el-option label="启用" value="enabled" />
+              <el-option label="禁用" value="disabled" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="请求超时（秒）">
+            <el-input-number v-model="form.timeout_seconds" :min="10" :max="300" />
+          </el-form-item>
+          <el-form-item label="Temperature">
+            <el-input-number v-model="form.temperature" :min="0" :max="2" :step="0.1" />
+          </el-form-item>
+          <el-form-item label="最大输出 Tokens">
+            <el-input-number v-model="form.max_output_tokens" :min="128" :max="32768" :step="128" />
+          </el-form-item>
+        </div>
+        <el-form-item label="启用配置">
+          <el-switch v-model="form.is_active" />
+        </el-form-item>
+        <div class="actions">
+          <el-button type="primary" :loading="saving" @click="saveConfiguration"
+            >保存配置</el-button
+          >
+          <el-button :loading="testing" @click="saveAndTest">保存并测试连接</el-button>
+          <el-button
+            v-if="selectedProfileId !== null && selectedProfileId > 0"
+            type="danger"
+            plain
+            @click="removeSelectedProfile"
+            >删除模型</el-button
           >
         </div>
-        <p>
-          优先级数字越小越优先；相同优先级按选择顺序。失败模型暂时冷却 60 秒，后续自动恢复尝试。
-        </p>
-        <div v-for="id in assistantSelection" :key="id" class="pool-member-config">
-          <template v-if="assistantOptions[id]">
-            <strong>{{ assistantModelName(id) }}</strong>
-            <label>
-              优先级
-              <el-input-number
-                v-model="assistantOptions[id].priority"
-                :min="1"
-                :max="1000"
-                :precision="0"
-                size="small"
-              />
-            </label>
-            <el-tag v-if="assistantCoolingDown(id)" type="warning">暂时冷却</el-tag>
-          </template>
-        </div>
-      </section>
-      <component
-        :is="auth.isAdmin ? ElDialog : 'section'"
-        v-model="editorOpen"
-        class="panel settings-panel"
-        width="min(760px, 94vw)"
-        :title="selectedProfileId === null ? '个人默认模型' : '编辑模型'"
-      >
-        <h2 v-if="!auth.isAdmin">
-          {{
-            selectedProfileId === null
-              ? '个人默认模型'
-              : selectedProfileId === 0
-                ? '新增模型'
-                : '编辑模型'
-          }}
-        </h2>
-        <el-form ref="formRef" :model="form" :rules="rules" label-position="top">
-          <el-alert v-if="managedProfile" title="接口地址及 Key 由所属服务统一管理" type="info" :closable="false" />
-          <el-form-item label="接口类型">
-            <el-select v-model="form.provider" :disabled="managedProfile">
-              <el-option label="OpenAI 兼容接口" value="openai_compatible" />
-              <el-option label="本地 Ollama" value="ollama" />
-            </el-select>
-          </el-form-item>
-          <el-form-item label="API 地址" prop="base_url">
-            <el-input
-              v-model="form.base_url"
-              :disabled="managedProfile"
-              :placeholder="
-                form.provider === 'ollama'
-                  ? 'http://host.docker.internal:11434'
-                  : 'https://api.deepseek.com'
-              "
-            />
-          </el-form-item>
-          <el-form-item v-if="!managedProfile && form.provider !== 'ollama'" label="API Key" prop="api_key">
-            <el-input
-              v-model="form.api_key"
-              type="password"
-              show-password
-              autocomplete="new-password"
-              :placeholder="maskedKey || '请输入 API Key'"
-            />
-          </el-form-item>
-          <el-form-item v-if="managedProfile" label="自动命名（继承服务前缀）"><el-switch v-model="automaticName" /></el-form-item>
-          <el-form-item v-if="selectedProfileId !== null" label="显示名称（可选）">
-            <el-input
-              v-model="displayName"
-              :disabled="managedProfile && automaticName"
-              :placeholder="form.model || '默认使用实际模型名称'"
-              maxlength="80"
-            />
-            <div class="field-hint">
-              关闭自动命名后可单独修改显示名称，不影响实际模型标识。
-            </div>
-          </el-form-item>
-          <el-form-item label="实际模型名称" prop="model">
-            <el-select
-              v-if="form.provider === 'ollama' || availableModels.length"
-              v-model="form.model"
-              filterable
-              allow-create
-              default-first-option
-              placeholder="选择已安装模型或输入模型名称"
-            >
-              <el-option
-                v-for="name in [...new Set([...ollamaModels, ...availableModels])]"
-                :key="name"
-                :label="name"
-                :value="name"
-              />
-            </el-select>
-            <el-input v-else v-model="form.model" placeholder="例如 deepseek-flash" />
-            <el-button
-              v-if="selectedProfileId !== null"
-              :loading="discovering"
-              @click="fetchAvailableModels"
-              >获取模型列表</el-button
-            >
-            <el-button
-              v-if="form.provider === 'ollama' && selectedProfileId === null"
-              :loading="discovering"
-              @click="discoverOllamaModels"
-              >保存并获取本地模型列表</el-button
-            >
-          </el-form-item>
-          <div class="advanced-grid">
-            <el-form-item label="思考模式">
-              <el-select v-model="form.thinking_mode">
-                <el-option label="跟随模型默认" value="" />
-                <el-option label="启用" value="enabled" />
-                <el-option label="禁用" value="disabled" />
-              </el-select>
-            </el-form-item>
-            <el-form-item label="请求超时（秒）">
-              <el-input-number v-model="form.timeout_seconds" :min="10" :max="300" />
-            </el-form-item>
-            <el-form-item label="Temperature">
-              <el-input-number v-model="form.temperature" :min="0" :max="2" :step="0.1" />
-            </el-form-item>
-            <el-form-item label="最大输出 Tokens">
-              <el-input-number
-                v-model="form.max_output_tokens"
-                :min="128"
-                :max="32768"
-                :step="128"
-              />
-            </el-form-item>
-          </div>
-          <el-form-item label="启用配置">
-            <el-switch v-model="form.is_active" />
-          </el-form-item>
-          <div class="actions">
-            <el-button type="primary" :loading="saving" @click="saveConfiguration"
-              >保存配置</el-button
-            >
-            <el-button :loading="testing" @click="saveAndTest">保存并测试连接</el-button>
-            <el-button
-              v-if="selectedProfileId !== null && selectedProfileId > 0"
-              type="danger"
-              plain
-              @click="removeSelectedProfile"
-              >删除模型</el-button
-            >
-          </div>
-        </el-form>
-        <p v-if="updatedAt && selectedProfileId === null" class="updated-at">
-          最后更新：{{ new Date(updatedAt).toLocaleString() }}
-        </p>
-      </component>
+      </el-form>
+      <p v-if="updatedAt && selectedProfileId === null" class="updated-at">
+        最后更新：{{ new Date(updatedAt).toLocaleString() }}
+      </p>
+    </component>
   </div>
 </template>
 
 <style scoped>
-.pool-panel { max-width: 1100px; }
-.pool-panel .pool-member-config { grid-template-columns: minmax(180px, 1fr) repeat(2, minmax(140px, 1fr)); align-items: center; }
-@media (max-width: 760px) { .pool-panel .pool-member-config { grid-template-columns: 1fr; } }
+.pool-panel {
+  max-width: 1100px;
+}
+.pool-panel .pool-member-config {
+  grid-template-columns: minmax(180px, 1fr) repeat(2, minmax(140px, 1fr));
+  align-items: center;
+}
+@media (max-width: 760px) {
+  .pool-panel .pool-member-config {
+    grid-template-columns: 1fr;
+  }
+}
 
 .pool-member-config {
   display: grid;
