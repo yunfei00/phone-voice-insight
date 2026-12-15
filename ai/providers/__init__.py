@@ -8,6 +8,7 @@ from django.conf import settings
 
 from ai.providers.base import AIConnectivityResponse, AIProvider, AIProviderError, AIProviderResponse
 from ai.providers.fake import FakeAIProvider
+from ai.providers.ollama import OllamaProvider
 from ai.providers.openai_compatible import OpenAICompatibleProvider
 
 
@@ -21,6 +22,8 @@ class AIProviderSettings:
     timeout_seconds: int = 60
     temperature: float = 0
     max_output_tokens: int = 1500
+    ollama_keep_alive: str = "10m"
+    ollama_num_ctx: int = 0
 
 
 def _system_provider_settings() -> AIProviderSettings:
@@ -53,14 +56,16 @@ def get_ai_provider(configuration: AIProviderSettings | None = None) -> AIProvid
         if provider == "ollama":
             if not config.base_url or not config.model:
                 raise AIProviderError("AI_NOT_CONFIGURED", "Ollama URL and model are required")
-            return OpenAICompatibleProvider(
-                base_url=config.base_url.rstrip("/") + ("" if config.base_url.rstrip("/").endswith("/v1") else "/v1"),
+            return OllamaProvider(
+                base_url=config.base_url,
                 api_key=config.api_key or "ollama",
                 model=config.model,
                 timeout_seconds=config.timeout_seconds,
                 temperature=config.temperature,
                 max_output_tokens=config.max_output_tokens,
-                thinking_mode="",
+                thinking_mode=thinking_mode,
+                keep_alive=config.ollama_keep_alive,
+                num_ctx=config.ollama_num_ctx,
             )
         missing = [
             name
