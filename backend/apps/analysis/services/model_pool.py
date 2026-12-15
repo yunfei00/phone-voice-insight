@@ -295,6 +295,8 @@ def _provider(member: StructuredPoolMember, claim: tuple[int, str], rpm: int) ->
             timeout_seconds=profile.timeout_seconds,
             temperature=float(profile.temperature),
             max_output_tokens=profile.max_output_tokens,
+            ollama_keep_alive=profile.effective_ollama_keep_alive,
+            ollama_num_ctx=profile.effective_ollama_num_ctx,
         )
     )
     return RateLimitedProvider(provider, member.pk, claim, rpm)
