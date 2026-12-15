@@ -216,6 +216,14 @@ export interface CollectionTargetState {
   last_failure_at: string | null
   last_discovered_thread_count: number
   last_verified_thread_count: number
+  full_exception_summary?: {
+    task_id: number
+    blocked_count: number
+    unresolved_count: number
+    unresolved_thread_ids: string[]
+    unresolved_thread_details: Record<string, unknown>[]
+    access_blocked_thread_details: Record<string, unknown>[]
+  }
   last_error: string
   schedule_id: number | null
   schedule_enabled: boolean
