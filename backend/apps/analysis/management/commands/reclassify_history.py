@@ -10,7 +10,7 @@ from django.core.management.base import BaseCommand, CommandError
 
 from apps.analysis.models import AnalysisBatch, AnalysisBatchStatus, AnalysisRun
 from apps.analysis.tasks import continue_historical_reclassification
-from apps.reviews.services.final_corpus import final_corpus_reviews
+from apps.reviews.services.raw_analysis import raw_analysis_reviews
 
 
 class Command(BaseCommand):
@@ -31,7 +31,7 @@ class Command(BaseCommand):
         if not get_user_model().objects.filter(pk=options["user_id"], is_active=True).exists():
             raise CommandError("Active user not found")
         attempted = AnalysisRun.objects.filter(batch__corpus_version="structured-reclass-v2").values("content_id")
-        pending = final_corpus_reviews().exclude(pk__in=attempted).count()
+        pending = raw_analysis_reviews().exclude(pk__in=attempted).count()
         active = AnalysisBatch.objects.filter(
             prompt_version="structured_analysis_v1",
             status__in=(AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING),
