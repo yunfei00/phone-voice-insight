@@ -27,6 +27,7 @@ from apps.assistant.models import (
 )
 from apps.assistant.providers import AssistantProviderClient, AssistantProviderSettings
 from apps.assistant.security import validate_ai_endpoint
+from apps.assistant.service_health import mark_service_failed, service_cooling
 from apps.assistant.tools import TOOL_MODELS, execute_tool, tool_specs
 from apps.products.models import Product
 from apps.sources.models import DataSource
@@ -185,6 +186,7 @@ class AssistantOrchestrator:
 
     def _record_attempt(self, profile: AssistantModelProfile, error: AIProviderError) -> dict[str, Any]:
         mark_failed(profile.pk)
+        mark_service_failed(profile.service_id, error.code)
         return {
             "type": "status",
             "stage": "generating",
@@ -230,6 +232,8 @@ class AssistantOrchestrator:
             native_plan = None
             planning_index = 0
             for index, profile in enumerate(self.profiles):
+                if service_cooling(profile.service_id):
+                    continue
                 if self._cancelled():
                     self._finish_cancelled()
                     yield {"type": "cancelled", "message_id": str(self.response_message.id)}
@@ -354,6 +358,8 @@ class AssistantOrchestrator:
             usage = None
             for index in range(planning_index, len(self.profiles)):
                 profile = self.profiles[index]
+                if service_cooling(profile.service_id):
+                    continue
                 if self._cancelled():
                     self._finish_cancelled(content=output)
                     yield {"type": "cancelled", "message_id": str(self.response_message.id)}
