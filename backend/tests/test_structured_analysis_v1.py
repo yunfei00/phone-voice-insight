@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from ai.providers.base import AIProvider, AIProviderError, AIProviderResponse
-from ai.schemas.review_analysis import ReviewAnalysisInput
+from ai.schemas.review_analysis import ReviewAnalysisInput, VisionImage
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
@@ -858,3 +858,132 @@ def test_no_text_is_not_a_model_failure_or_retried(pool_batch, review):  # type:
     assert claim_item(batch.pk, "coordinator", second.pk) is None
     rows = {row["model_id"]: row for row in member_status_rows()}
     assert rows[first.profile_id]["failed_attempts"] == 0
+
+
+def _vision_metadata() -> dict[str, Any]:
+    return {
+        "attachment_parse_version": "honor-attachments-v1",
+        "has_image": True,
+        "image_count": 1,
+        "image_attachments": [{"url": "https://club.honor.com/example.png"}],
+    }
+
+
+class VisionProvider(StructuredProvider):
+    supports_vision = True
+
+    def analyze_review(
+        self, request: ReviewAnalysisInput, *, prompt: str, validation_feedback: str = ""
+    ) -> AIProviderResponse:
+        assert len(request.images) == 1
+        assert "图片辅助分析" in prompt
+        return super().analyze_review(request, prompt=prompt, validation_feedback=validation_feedback)
+
+
+@pytest.fixture
+def vision_image_loader(monkeypatch):  # type: ignore[no-untyped-def]
+    image = VisionImage(mime_type="image/png", data_base64="aW1hZ2U=")
+    monkeypatch.setattr(
+        "apps.analysis.services.structured_engine.load_vision_images", lambda data: ([image], "")
+    )
+    return image
+
+
+@pytest.mark.django_db
+def test_vision_keeps_text_evidence_and_marks_for_review(review, vision_image_loader):  # type: ignore[no-untyped-def]
+    review.raw_data = _vision_metadata()
+    review.save(update_fields=("raw_data",))
+    run = analyze_content(review.pk, VisionProvider())
+    assert run.status == StructuredRunStatus.REVIEW_REQUIRED
+    assert run.analysis_mode == "VISION"
+    assert run.vision_image_count == 1
+    assert run.evidence_source_text == review.content
+    assert OpinionAspect.objects.get(analysis__run=run).evidence_text == "信号不稳定"
+    assert vision_image_loader.data_base64 not in run.evidence_source_text
+
+
+@pytest.mark.django_db
+def test_image_only_vision_never_fabricates_text_aspects(review, vision_image_loader):  # type: ignore[no-untyped-def]
+    review.content = ""
+    review.raw_data = _vision_metadata()
+    review.save(update_fields=("content", "raw_data"))
+    provider = VisionProvider([json.dumps(payload("截图显示信号异常"), ensure_ascii=False)])
+    run = analyze_content(review.pk, provider)
+    assert provider.calls == 1
+    assert run.status == StructuredRunStatus.REVIEW_REQUIRED
+    assert run.evidence_source_text == ""
+    assert run.analysis_mode == "VISION"
+    assert not OpinionAspect.objects.filter(analysis__run=run).exists()
+    assert StructuredAnalysis.objects.get(run=run).overall_sentiment == "UNKNOWN"
+
+
+@pytest.mark.django_db
+def test_text_fallback_when_no_visual_model(review, monkeypatch):  # type: ignore[no-untyped-def]
+    review.raw_data = _vision_metadata()
+    review.save(update_fields=("raw_data",))
+
+    def never_download(raw):  # type: ignore[no-untyped-def]
+        raise AssertionError("text model must not fetch images")
+
+    monkeypatch.setattr("apps.analysis.services.structured_engine.load_vision_images", never_download)
+    run = analyze_content(review.pk, StructuredProvider())
+    assert run.status == StructuredRunStatus.SUCCEEDED
+    assert run.analysis_mode == "TEXT_FALLBACK"
+    assert run.vision_reason == "MODEL_TEXT_ONLY"
+    assert run.vision_image_count == 0
+
+
+@pytest.mark.django_db
+def test_pool_vision_priority_and_statistics(pool_batch, review, vision_image_loader):  # type: ignore[no-untyped-def]
+    batch, first, second = pool_batch
+    review.raw_data = _vision_metadata()
+    review.save(update_fields=("raw_data",))
+    second.profile.supports_vision = True
+    second.profile.save(update_fields=("supports_vision",))
+    batch.pool_items.update(prefer_vision=True)
+    assert claim_item(batch.pk, "coordinator", first.pk) is None
+    claim = claim_item(batch.pk, "coordinator", second.pk)
+    assert claim is not None
+    run = analyze_content(review.pk, VisionProvider(), batch_id=batch.pk, pool_claim=claim)
+    finish_item(claim, second.pk, run)
+    rows = {row["model_id"]: row for row in member_status_rows()}
+    assert rows[second.profile_id]["vision_processed_count"] == 1
+    assert rows[first.profile_id]["vision_processed_count"] == 0
+    assert refresh_batch(batch.pk, "coordinator") == AnalysisBatchStatus.SUCCESS
+
+
+@pytest.mark.django_db
+def test_pool_vision_offline_allows_text_fallback(pool_batch, review):  # type: ignore[no-untyped-def]
+    batch, first, second = pool_batch
+    review.raw_data = _vision_metadata()
+    review.save(update_fields=("raw_data",))
+    second.profile.supports_vision = True
+    second.profile.save(update_fields=("supports_vision",))
+    second.cooldown_until = timezone.now() + timedelta(minutes=1)
+    second.save(update_fields=("cooldown_until",))
+    batch.pool_items.update(prefer_vision=True)
+    claim = claim_item(batch.pk, "coordinator", first.pk)
+    assert claim is not None
+    run = analyze_content(review.pk, StructuredProvider(), batch_id=batch.pk, pool_claim=claim)
+    finish_item(claim, first.pk, run)
+    assert run.analysis_mode == "TEXT_FALLBACK"
+    rows = {row["model_id"]: row for row in member_status_rows()}
+    assert rows[first.profile_id]["text_fallback_count"] == 1
+
+
+@pytest.mark.django_db
+def test_pool_image_only_without_vision_is_source_failure(pool_batch, review):  # type: ignore[no-untyped-def]
+    batch, first, _second = pool_batch
+    review.content = ""
+    review.raw_data = _vision_metadata()
+    review.save(update_fields=("content", "raw_data"))
+    batch.pool_items.update(prefer_vision=True)
+    claim = claim_item(batch.pk, "coordinator", first.pk)
+    assert claim is not None
+    provider = StructuredProvider()
+    run = analyze_content(review.pk, provider, batch_id=batch.pk, pool_claim=claim)
+    finish_item(claim, first.pk, run)
+    assert provider.calls == 0
+    assert run.error_code == "SOURCE_VISION_MODEL_REQUIRED"
+    assert batch.pool_items.get().status == "FAILED"
+    assert {row["model_id"]: row for row in member_status_rows()}[first.profile_id]["failed_attempts"] == 0

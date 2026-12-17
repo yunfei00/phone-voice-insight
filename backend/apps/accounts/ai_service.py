@@ -60,5 +60,6 @@ def get_structured_ai_provider(user: User) -> AIProvider:
             max_output_tokens=profile.max_output_tokens,
             ollama_keep_alive=profile.effective_ollama_keep_alive,
             ollama_num_ctx=profile.effective_ollama_num_ctx,
+            supports_vision=profile.supports_vision,
         )
     )

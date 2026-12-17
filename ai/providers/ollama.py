@@ -10,6 +10,7 @@ import httpx
 
 from ai.providers.base import AIProviderError
 from ai.providers.openai_compatible import OpenAICompatibleProvider
+from ai.schemas.review_analysis import ReviewAnalysisInput
 
 
 def ollama_root(base_url: str) -> str:
@@ -130,8 +131,14 @@ class OllamaProvider(OpenAICompatibleProvider):
         self.keep_alive = keep_alive
         self.num_ctx = num_ctx
 
+    def _user_message(self, text: str, request: ReviewAnalysisInput) -> dict[str, Any]:
+        message: dict[str, Any] = {"role": "user", "content": text}
+        if request.images:
+            message["images"] = [image.data_base64 for image in request.images]
+        return message
+
     def _chat_completion(
-        self, *, messages: list[dict[str, str]], max_tokens: int, temperature: float
+        self, *, messages: list[dict[str, Any]], max_tokens: int, temperature: float
     ) -> tuple[dict[str, Any], int, str]:
         started = time.perf_counter()
         try:

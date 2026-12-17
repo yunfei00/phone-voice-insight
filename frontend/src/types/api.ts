@@ -685,6 +685,9 @@ export interface StructuredAnalysisV1 {
   original_content: string
   analysis_text?: string
   evidence_source_version?: string
+  analysis_mode?: 'TEXT' | 'VISION' | 'TEXT_FALLBACK'
+  vision_image_count?: number
+  vision_reason?: string
   source_url: string
   product_name: string
   source_name: string
@@ -751,6 +754,9 @@ export interface StructuredModelPoolConfig {
 
 export interface StructuredModelPoolStatus extends StructuredModelPoolConfig {
   name: string
+  supports_vision?: boolean
+  vision_processed_count?: number
+  text_fallback_count?: number
   model: string
   status: 'DISABLED' | 'COOLDOWN' | 'RUNNING' | 'AVAILABLE' | 'UNKNOWN'
   running: number
@@ -977,6 +983,7 @@ export interface AIModelService extends Omit<AIModelServicePayload, 'temperature
 
 export interface AssistantModelProfile {
   id: number
+  supports_vision?: boolean
   ollama_keep_alive?: OllamaKeepAlive | ''
   ollama_num_ctx?: number | null
   effective_ollama_keep_alive?: OllamaKeepAlive
@@ -1001,6 +1008,7 @@ export interface AssistantModelProfile {
 
 export interface AssistantModelProfilePayload {
   name: string
+  supports_vision?: boolean
   ollama_keep_alive?: OllamaKeepAlive | ''
   ollama_num_ctx?: number | null
   automatic_name?: boolean

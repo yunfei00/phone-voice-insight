@@ -8,6 +8,7 @@ import uuid
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from datetime import datetime, timedelta
 from decimal import Decimal
+from itertools import chain
 from typing import Any
 
 from ai.providers import (
@@ -34,6 +35,7 @@ from apps.analysis.models import (
     StructuredRunStatus,
 )
 from apps.analysis.services.structured_engine import analyze_content
+from apps.analysis.services.vision_input import attachment_urls
 from apps.assistant.models import AIModelService, AssistantModelSelection
 from apps.assistant.ollama_status import loaded_statuses
 from apps.assistant.service_health import mark_service_failed, service_cooling
@@ -46,7 +48,8 @@ MAX_QUALITY_FAILURES = 4
 ACTIVE = (AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING)
 TERMINAL = ("SUCCESS", "FAILED", "SKIPPED")
 SUCCESS_RUNS = (StructuredRunStatus.SUCCEEDED, StructuredRunStatus.REVIEW_REQUIRED)
-QUALITY_ERRORS = {"STRUCTURED_VALIDATION_FAILED", "AI_EMPTY_RESPONSE", "POOL_ITEM_ERROR"}
+QUALITY_ERRORS = {"STRUCTURED_VALIDATION_FAILED", "AI_EMPTY_RESPONSE", "POOL_ITEM_ERROR", "AI_VISION_REQUEST_REJECTED"}
+SOURCE_ERRORS = ("SOURCE_NO_ANALYZABLE_TEXT", "SOURCE_IMAGE_UNAVAILABLE", "SOURCE_VISION_MODEL_REQUIRED")
 
 
 def _enabled_members():  # type: ignore[no-untyped-def]
@@ -73,9 +76,22 @@ def prepare_pool_batch(batch_id: int, content_ids: list[int], *, force: bool = F
     if batch.status not in ACTIVE:
         return False
     ids = list(dict.fromkeys(content_ids))
+    image_ids: set[int] = set()
+    for start in range(0, len(ids), 500):
+        for content_id, raw_data in ReviewRecord.objects.filter(pk__in=ids[start : start + 500]).values_list(
+            "id", "raw_data"
+        ):
+            if attachment_urls(raw_data):
+                image_ids.add(content_id)
     StructuredPoolItem.objects.bulk_create(
         [
-            StructuredPoolItem(batch=batch, content_id=content_id, force_reclassify=force, max_retries=max_retries)
+            StructuredPoolItem(
+                batch=batch,
+                content_id=content_id,
+                force_reclassify=force,
+                max_retries=max_retries,
+                prefer_vision=content_id in image_ids,
+            )
             for content_id in ids
         ],
         batch_size=500,
@@ -181,10 +197,26 @@ def claim_item(batch_id: int, coordinator: str, member_id: int) -> tuple[int, st
         .exclude(content_id__in=leased)
         .order_by("quality_failures", "id")
     )
-    for candidate in candidates[:100]:
-        # Do not repeatedly send a bad-format item to the same model while alternatives exist.
-        alternatives = _enabled_members().exclude(pk__in=candidate.attempted_members)
-        if member_id in candidate.attempted_members and alternatives.exists():
+    ready_members = [
+        row
+        for row in _enabled_members()
+        .filter(Q(cooldown_until__isnull=True) | Q(cooldown_until__lte=now))
+        .select_related("profile")
+        if not service_cooling(row.profile.service_id)
+    ]
+    ready_ids = {row.pk for row in ready_members}
+    ready_vision_ids = {row.pk for row in ready_members if row.profile.supports_vision}
+    # Separate queues ensure a large picture backlog cannot hide ordinary text items.
+    first = candidates.filter(prefer_vision=member.profile.supports_vision)
+    second = candidates.filter(prefer_vision=not member.profile.supports_vision)
+    for candidate in chain(first[:100], second[:100]):
+        attempted = set(candidate.attempted_members)
+        if candidate.prefer_vision:
+            untried_vision = ready_vision_ids - attempted
+            if untried_vision and member_id not in untried_vision:
+                continue
+        # Prefer another currently usable model after a format or modality rejection.
+        if member_id in attempted and ready_ids - attempted:
             continue
         ReviewRecord.objects.select_for_update().get(pk=candidate.content_id)
         if StructuredPoolItem.objects.filter(
@@ -244,6 +276,7 @@ class RateLimitedProvider(AIProvider):
         self.provider = provider
         self.provider_name = provider.provider_name
         self.model = provider.model
+        self.supports_vision = provider.supports_vision
         self.member_id = member_id
         self.claim = claim
         self.rpm = rpm
@@ -299,6 +332,7 @@ def _provider(member: StructuredPoolMember, claim: tuple[int, str], rpm: int) ->
             max_output_tokens=profile.max_output_tokens,
             ollama_keep_alive=profile.effective_ollama_keep_alive,
             ollama_num_ctx=profile.effective_ollama_num_ctx,
+            supports_vision=profile.supports_vision,
         )
     )
     return RateLimitedProvider(provider, member.pk, claim, rpm)
@@ -332,16 +366,17 @@ def finish_item(claim: tuple[int, str], member_id: int, run: AnalysisRun | None,
     else:
         code = error or (run.error_code if run else "POOL_ITEM_ERROR")
         item.error_code = code
-        if member and code != "SOURCE_NO_ANALYZABLE_TEXT":
+        if member and code not in SOURCE_ERRORS:
             mark_service_failed(member.profile.service_id, code)
-        if code == "SOURCE_NO_ANALYZABLE_TEXT":
-            item.status = "FAILED"  # No model invocation; switching models cannot supply missing text.
+        if code in SOURCE_ERRORS:
+            item.status = "FAILED"  # No model invocation; do not punish or cycle models.
         elif code in QUALITY_ERRORS:
             item.quality_failures += 1
             if member_id not in item.attempted_members:
                 item.attempted_members = [*item.attempted_members, member_id]
             untried = _enabled_members().exclude(pk__in=item.attempted_members).exists()
-            item.status = "FAILED" if item.quality_failures >= MAX_QUALITY_FAILURES and not untried else "PENDING"
+            exhausted = item.quality_failures >= MAX_QUALITY_FAILURES and (item.prefer_vision or not untried)
+            item.status = "FAILED" if exhausted else "PENDING"
         else:
             # Connection, credentials, quota, timeout and configuration failures do not spend the item's quality budget.
             item.status = "PENDING"
@@ -390,6 +425,7 @@ def _execute_claim(claim: tuple[int, str], member_id: int, rpm: int, *, threaded
             max_retries=item.max_retries,
             batch_id=item.batch_id,
             pool_claim=claim,
+            allow_vision=member_id not in item.attempted_members,
         )
     except AIProviderError as exc:
         error = exc.code
@@ -553,7 +589,7 @@ def member_status_rows(*, since: datetime | None = None) -> list[dict[str, Any]]
     latest_failure = (
         runs.filter(pool_profile_id=OuterRef("pool_profile_id"), status=StructuredRunStatus.FAILED)
         .exclude(error_code__startswith="POOL_")
-        .exclude(error_code="SOURCE_NO_ANALYZABLE_TEXT")
+        .exclude(error_code__in=SOURCE_ERRORS)
         .order_by("-pk")
     )
     counts = {
@@ -564,6 +600,12 @@ def member_status_rows(*, since: datetime | None = None) -> list[dict[str, Any]]
         .annotate(
             processed_count=Count("content_id", distinct=True, filter=Q(status__in=SUCCESS_RUNS)),
             successful_attempts=Count("pk", filter=Q(status__in=SUCCESS_RUNS)),
+            vision_processed_count=Count(
+                "content_id", distinct=True, filter=Q(status__in=SUCCESS_RUNS, analysis_mode="VISION")
+            ),
+            text_fallback_count=Count(
+                "content_id", distinct=True, filter=Q(status__in=SUCCESS_RUNS, analysis_mode="TEXT_FALLBACK")
+            ),
             average_latency_ms=Avg("latency_ms", filter=Q(status__in=SUCCESS_RUNS)),
             last_error_detail=Subquery(latest_failure.values("error_message")[:1]),
             failed_attempts=Count(
@@ -575,7 +617,7 @@ def member_status_rows(*, since: datetime | None = None) -> list[dict[str, Any]]
                         "POOL_WORKER_INTERRUPTED",
                         "POOL_BATCH_STOPPED",
                         "POOL_MODEL_UNAVAILABLE",
-                        "SOURCE_NO_ANALYZABLE_TEXT",
+                        *SOURCE_ERRORS,
                     )
                 )
                 & ~Q(error_code__startswith="SKIPPED_"),
@@ -604,12 +646,15 @@ def member_status_rows(*, since: datetime | None = None) -> list[dict[str, Any]]
                 "model_id": member.profile_id,
                 "name": member.profile.name,
                 "model": member.profile.model,
+                "supports_vision": member.profile.supports_vision,
                 "concurrency": member.concurrency,
                 "requests_per_minute": member.requests_per_minute,
                 "priority": member.priority,
                 "status": state,
                 "running": running,
                 "processed_count": stats.get("processed_count", 0),
+                "vision_processed_count": stats.get("vision_processed_count", 0),
+                "text_fallback_count": stats.get("text_fallback_count", 0),
                 "successful_attempts": stats.get("successful_attempts", 0),
                 "failed_attempts": stats.get("failed_attempts", 0),
                 "success_rate": round(100 * stats.get("successful_attempts", 0) / attempts, 1) if attempts else None,
