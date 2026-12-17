@@ -17,6 +17,7 @@ from collectors.honor_club.date_parser import (
     parse_honor_datetime,
 )
 from collectors.honor_club.normalizer import build_fallback_external_id, safe_raw_data
+from collectors.honor_club.post_content import extract_post_content
 
 _THREAD_PATH_PATTERN = re.compile(r"thread-(?P<thread_id>\d+)-(?:\d+)-(?:\d+)\.html")
 _PID_PATTERN = re.compile(r"(?:pid|post_?)(?P<pid>\d+)")
@@ -351,7 +352,8 @@ def _region_metadata(node: Tag | None) -> dict[str, str]:
     return metadata
 
 
-def _clean_content(node: Tag | None) -> tuple[str, int]:
+def _legacy_clean_content(node: Tag | None) -> tuple[str, int]:
+    # Only used to preserve fallback external IDs created by older versions.
     if node is None:
         return "", 0
     image_count = len(node.find_all("img"))
@@ -505,8 +507,9 @@ def _nested_records(
         if not comment_id and (match := re.search(r"(?:comment|reply)_?(\d+)", str(node.get("id", "")))):
             comment_id = match.group(1)
         content_node = node.select_one(".comment-content, .content") or node
-        content, image_count = _clean_content(content_node)
-        if not content:
+        extracted = extract_post_content(content_node, page_url=thread_url)
+        content = extracted.text
+        if not content and not extracted.image_count:
             continue
         role_text = str(node.get("data-author-role", "")) or _text(node.select_one(".author-role"))
         published_at_raw = str(node.get("data-published-at", "")) or _time_from_node(node)
@@ -518,7 +521,7 @@ def _nested_records(
                 thread_id=thread_id,
                 floor=f"nested:{parent_pid or 'thread'}:{index}",
                 published_at_raw=published_at_raw,
-                content=content,
+                content=_legacy_clean_content(content_node)[0],
             )
         )
         parent_external_id = f"honor_post:{parent_pid}" if parent_pid else f"thread:{thread_id}"
@@ -538,10 +541,8 @@ def _nested_records(
                         thread_id=thread_id,
                         comment_id=comment_id,
                         device_source=_device_badge(node),
-                        has_image=image_count > 0,
-                        image_count=image_count,
                         parent_resolution="post" if parent_pid else "thread_fallback",
-                    ),
+                    ) | extracted.metadata(text=content),
                 },
             )
         )
@@ -565,7 +566,8 @@ def parse_thread_page(
     title = _text(soup.select_one(".hbtTbox h1, h1.thread-title, #thread_subject"))
     content_node = soup.select_one(".wapFirstThread, [id^='postmessage_'], .thread-content")
     desktop_op = content_node if content_node and str(content_node.get("id", "")).startswith("postmessage_") else None
-    content, image_count = _clean_content(content_node)
+    extracted = extract_post_content(content_node, page_url=thread_url)
+    content = extracted.text
     if not title:
         title = str(listing_data.get("title", ""))
     if not content:
@@ -608,9 +610,7 @@ def parse_thread_page(
                 reply_count=listing_data.get("reply_count"),
                 like_count=listing_data.get("like_count"),
                 latest_reply_time=listing_data.get("latest_reply_time"),
-                has_image=image_count > 0,
-                image_count=image_count,
-            ),
+            ) | extracted.metadata(text=content),
         },
     )
     records = [thread_record]
@@ -624,8 +624,9 @@ def parse_thread_page(
             continue
         pid = _extract_pid(container)
         content_node = container.select_one(".viewContPl, [id^='postmessage_'], .reply-content")
-        reply_content, reply_image_count = _clean_content(content_node)
-        if not reply_content:
+        extracted_reply = extract_post_content(content_node, page_url=thread_url)
+        reply_content = extracted_reply.text
+        if not reply_content and not extracted_reply.image_count:
             continue
         role_text = _text(container.select_one(".hbt-binf b, .author-role"))
         published_at_raw = _time_from_node(
@@ -642,7 +643,7 @@ def parse_thread_page(
                 thread_id=thread_id,
                 floor=floor,
                 published_at_raw=published_at_raw,
-                content=reply_content,
+                content=_legacy_clean_content(content_node)[0],
             )
         )
         records.append(
@@ -662,9 +663,7 @@ def parse_thread_page(
                         post_id=pid,
                         floor=floor,
                         device_source=_device_badge(container),
-                        has_image=reply_image_count > 0,
-                        image_count=reply_image_count,
-                    ),
+                    ) | extracted_reply.metadata(text=reply_content),
                 },
             )
         )

@@ -633,3 +633,70 @@ def test_desktop_shared_fmty_device_reaches_formal_review(product: Product) -> N
     assert result.review.raw_data["device_source"] == "来自\uff1aPower 2"
     assert persist_review(target, collector.normalize_record(rows[1])).review is None
     assert PendingHonorReview.objects.filter(source_target=target, external_id="honor_post:101").exists()
+
+
+@pytest.mark.django_db
+def test_honor_attachment_metadata_persists_and_existing_body_is_not_rewritten(product: Product) -> None:
+    source = DataSource.objects.get(code="HONOR_CLUB")
+    target = SourceTarget.objects.create(
+        source=source,
+        product=product,
+        name="附件回归",
+        target_type="TOPIC",
+        target_url="https://club.honor.com/cn/threadtopic-595-1.html",
+    )
+    # A previous collection stored the attachment text as the body.
+    old = persist_review(
+        target,
+        NormalizedReview(
+            external_id="thread:100",
+            parent_external_id=None,
+            record_type="THREAD",
+            title="荣耀Power2信号异常",
+            content="IMG_001.jpg (1 MB, 下载次数: 0)",
+        ),
+    ).review
+    assert old is not None
+    old_body = old.content
+    old_hash = old.content_hash
+
+    html = """
+    <div class="hbtTbox"><h1>荣耀Power2信号异常</h1></div>
+    <div class="wapFirstThread"><div class="imagebox">
+      <img src="/images/IMG_001.jpg"><span>IMG_001.jpg (1 MB, 下载次数: 0)</span>
+    </div></div>
+    <div class="hbt-pl" id="pid102">
+      <div class="viewContPl"><div class="imagebox"><img src="/images/reply.jpg"></div></div>
+    </div>
+    """
+    collector = HonorClubCollector()
+    rows = parse_thread_page(
+        html, thread_id="100", thread_url="https://club.honor.com/cn/thread-100-1-1.html", listing_data={}
+    )
+    old_result = persist_review(target, collector.normalize_record(rows[0]))
+    assert not old_result.inserted
+    old.refresh_from_db()
+    assert old.content == old_body
+    assert old.content_hash == old_hash
+    assert old.raw_data["image_attachments"] == [{"url": "https://club.honor.com/images/IMG_001.jpg"}]
+
+    reply_result = persist_review(target, collector.normalize_record(rows[1]))
+    assert reply_result.inserted
+    assert reply_result.review is not None
+    assert reply_result.review.content == ""
+    assert reply_result.review.raw_data["has_image"] is True
+    assert reply_result.review.raw_data["has_analyzable_text"] is False
+    assert not persist_review(target, collector.normalize_record(rows[1])).inserted
+
+    main = parse_thread_page(
+        html.split('<div class="hbt-pl"')[0],
+        thread_id="200",
+        thread_url="https://club.honor.com/cn/thread-200-1-1.html",
+        listing_data={},
+    )[0]
+    inserted = persist_review(target, collector.normalize_record(main))
+    assert inserted.inserted
+    assert inserted.review is not None
+    assert inserted.review.content == "荣耀Power2信号异常"
+    assert inserted.review.raw_data["parsed_text_source"] == "title"
+    assert ReviewRecord.objects.filter(source_target=target).count() == 3
