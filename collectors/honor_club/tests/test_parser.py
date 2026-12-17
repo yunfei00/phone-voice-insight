@@ -537,7 +537,7 @@ def test_desktop_adjacent_attachment_list_is_owned_by_its_floor() -> None:
     html = """
     <h1 id="thread_subject">主帖标题</h1>
     <div id="post_100"><div id="postmessage_100">主帖正文</div>
-      <div class="pattl"><a href="/images/main.png">main.png</a><span>下载次数：0</span></div>
+      <div class="pattl"><a href="/images/main.png">main.png</a><span>下载次数&#65306;0</span></div>
     </div>
     <div id="post_101"><div id="postmessage_101">回复正文</div>
       <div class="pattl"><img src="/images/reply.png"><span>(123 KB, 下载次数: 0)</span></div>

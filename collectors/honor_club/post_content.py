@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import re
+import unicodedata
 from dataclasses import dataclass
 from urllib.parse import unquote, urljoin, urlsplit, urlunsplit
 
@@ -26,17 +27,17 @@ _ATTACHMENT_META = (
 _UI_TEXT = {"举报", "评论", "点赞", "赞", "评论图片", "图片下载", "收藏", "分享"}
 _ATTACHMENT_UI = {"下载附件", "点击下载", "点击查看大图", "查看大图", "点击图片查看大图", "保存图片"}
 _IMAGE_EXT = r"(?:jpe?g|png|gif|webp|bmp|heic|heif|avif)"
-_IMAGE_FILE = re.compile(rf"^[^\s()（）:：/\\]{{1,180}}\.{_IMAGE_EXT}$", re.IGNORECASE)
+_IMAGE_FILE = re.compile(rf"^[^\s():/\\]{{1,180}}\.{_IMAGE_EXT}$", re.IGNORECASE)
 _IMAGE_PATH = re.compile(rf"\.{_IMAGE_EXT}$", re.IGNORECASE)
 _SIZE = r"\d+(?:\.\d+)?\s*(?:bytes?|[kmgt]?b|字节)"
 _FILE_STATS = re.compile(
-    rf"^(?:[^()（）\n]{{1,180}}\.{_IMAGE_EXT}\s*)?[(（]\s*{_SIZE}"
-    r"(?:\s*[,，]\s*(?:下载次数|下载)\s*[:：]?\s*\d+\s*(?:次)?)?\s*[)）]$",
+    rf"^(?:[^()\n]{{1,180}}\.{_IMAGE_EXT}\s*)?\(\s*{_SIZE}"
+    r"(?:\s*,\s*(?:下载次数|下载)\s*:?\s*\d+\s*(?:次)?)?\s*\)$",
     re.IGNORECASE,
 )
-_DOWNLOAD_COUNT = re.compile(r"^(?:下载次数|下载)\s*[:：]\s*\d+\s*(?:次)?$")
+_DOWNLOAD_COUNT = re.compile(r"^(?:下载次数|下载)\s*:\s*\d+\s*(?:次)?$")
 _UPLOAD_TIME = re.compile(
-    r"^(?:上传于|上传时间\s*[:：]?|上传)\s*\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,2})?"
+    r"^(?:上传于|上传时间\s*:?|上传)\s*\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,2})?"
     r"(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$"
 )
 _IMAGE_PLACEHOLDER = re.compile(
@@ -170,7 +171,9 @@ def _image_urls(clone: Tag, page_url: str) -> tuple[str, ...]:
 def _attachment_line(value: str, filenames: set[str], *, inside_attachment: bool) -> bool:
     if value in _ATTACHMENT_UI or value in filenames:
         return True
-    if _FILE_STATS.fullmatch(value) and (inside_attachment or "下载" in value or not value.startswith(("(", "（"))):
+    # Normalize punctuation for metadata matching only; preserve authored text.
+    value = unicodedata.normalize("NFKC", value)
+    if _FILE_STATS.fullmatch(value) and (inside_attachment or "下载" in value or not value.startswith("(")):
         return True
     if value.startswith("下载次数") and _DOWNLOAD_COUNT.fullmatch(value):
         return True
