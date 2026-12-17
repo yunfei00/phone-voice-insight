@@ -142,12 +142,18 @@ VISION_PROMPT = (
 )
 
 
+def _device_source(review: ReviewRecord) -> str:
+    value = review.raw_data.get("device_source") if isinstance(review.raw_data, dict) else None
+    return value.strip()[:200] if isinstance(value, str) else ""
+
+
 def _provider_input(
     review: ReviewRecord, source_text: str, images: list[VisionImage] | None = None
 ) -> ReviewAnalysisInput:
     return ReviewAnalysisInput(
         review_id=str(review.id),
         product_model=review.product.name,
+        device_source=_device_source(review),
         content=source_text if source_text.strip() else "（无用户文本，仅图片）",
         images=images or [],
         title=None,
@@ -162,9 +168,15 @@ def _provider_input(
 
 
 def _identity(
-    source_text: str, provider: AIProvider, analysis_mode: str, vision_reason: str, images: list[VisionImage]
+    review: ReviewRecord,
+    source_text: str,
+    provider: AIProvider,
+    analysis_mode: str,
+    vision_reason: str,
+    images: list[VisionImage],
 ) -> tuple[str, str]:
     source = f"{EVIDENCE_SOURCE_VERSION}\x1f{source_text}"
+    source += "\x1f" + json.dumps([review.product.name, _device_source(review)], ensure_ascii=False)
     if analysis_mode != "TEXT":
         digests = [hashlib.sha256(image.data_base64.encode()).hexdigest() for image in images]
         source += "\x1f" + "\x1f".join((analysis_mode, vision_reason, *digests))
@@ -186,13 +198,65 @@ def _decode(content: str) -> dict[str, object]:
     return parsed
 
 
-def _normalize_structured_payload(payload: dict[str, object], source_text: str) -> dict[str, object]:
+def _model_key(name: str) -> str:
+    return "".join(name.casefold().split())
+
+
+def _normalize_mentions(payload: dict[str, object], source_text: str, product_model: str) -> None:
+    mentions = payload.get("model_mentions", [])
+    aspects = payload.get("aspects", [])
+    if not isinstance(mentions, list) or not isinstance(aspects, list):
+        return
+    if any(not isinstance(name, str) for name in mentions):
+        return
+    names: dict[str, str] = {}
+    if product_model.strip():
+        names[_model_key(product_model)] = product_model
+    folded = source_text.casefold()
+
+    def supported(name: str) -> str | None:
+        key = _model_key(name)
+        if not key:
+            return None
+        if key in names:
+            return names[key]
+        # Match the author's spelling without accepting Power as a prefix of Power2.
+        if len(key) > 150:
+            return None
+        pattern = r"\s*".join(re.escape(char) for char in key)
+        if re.search(r"(?<![a-z0-9])" + pattern + r"(?![a-z0-9]|\s*\d)", folded):
+            names[key] = name.strip()
+            return names[key]
+        return None
+
+    for name in mentions:
+        supported(name)
+    for aspect in aspects:
+        if not isinstance(aspect, dict):
+            continue
+        target = aspect.get("target_product")
+        if isinstance(target, str) and target.strip():
+            canonical = supported(target)
+            if canonical:
+                aspect["target_product"] = canonical
+            # Unsupported targets remain undeclared so cross-field validation fails.
+        compared = aspect.get("compared_products")
+        if isinstance(compared, list):
+            for name in compared:
+                if isinstance(name, str):
+                    supported(name)
+    payload["model_mentions"] = list(names.values())
+
+
+def _normalize_structured_payload(
+    payload: dict[str, object], source_text: str, product_model: str = ""
+) -> dict[str, object]:
     """Apply only schema-safe, evidence-preserving repairs to model output."""
     allowed_top = set(StructuredAnalysisPayload.model_fields)
     payload = {key: value for key, value in payload.items() if key in allowed_top}
     payload.setdefault("schema_version", SCHEMA_VERSION)
     payload.setdefault("taxonomy_version", TAXONOMY_VERSION)
-    payload.setdefault("model_mentions", [])
+    _normalize_mentions(payload, source_text, product_model)
     payload.setdefault("aspects", [])
     aspects = payload.get("aspects")
     if not isinstance(aspects, list):
@@ -251,7 +315,7 @@ def _create_run(
     batch_id: int | None,
     pool_claim: tuple[int, str] | None = None,
 ) -> tuple[AnalysisRun, bool]:
-    input_hash, configuration_hash = _identity(source_text, provider, analysis_mode, vision_reason, images)
+    input_hash, configuration_hash = _identity(review, source_text, provider, analysis_mode, vision_reason, images)
     with transaction.atomic():
         ReviewRecord.objects.select_for_update().get(pk=review.pk)
         item = _owned_item(pool_claim) if pool_claim else None
@@ -353,7 +417,7 @@ def _analyze_long_text(
                 feedback,
             )
             try:
-                decoded = _normalize_structured_payload(_decode(response.content), segment)
+                decoded = _normalize_structured_payload(_decode(response.content), segment, base_input.product_model)
                 validated = validate_structured_payload(decoded, segment)
             except (ValueError, json.JSONDecodeError) as exc:
                 feedback = f"INVALID_JSON:{exc}"
@@ -453,10 +517,10 @@ def analyze_content(
             last_response = response
             result: StructuredValidationResult | None
             try:
-                decoded = _normalize_structured_payload(_decode(response.content), source_text)
+                decoded = _normalize_structured_payload(_decode(response.content), source_text, review.product.name)
                 if images and not source_text.strip():
                     # Vision-only observations remain a reviewable summary, not invented text spans.
-                    decoded.update(aspects=[], overall_sentiment="UNKNOWN", relevance="UNKNOWN", model_mentions=[])
+                    decoded.update(aspects=[], overall_sentiment="UNKNOWN", relevance="UNKNOWN")
                 result = validate_structured_payload(decoded, source_text)
             except (json.JSONDecodeError, ValueError) as exc:
                 result = None

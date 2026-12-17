@@ -987,3 +987,43 @@ def test_pool_image_only_without_vision_is_source_failure(pool_batch, review):  
     assert run.error_code == "SOURCE_VISION_MODEL_REQUIRED"
     assert batch.pool_items.get().status == "FAILED"
     assert {row["model_id"]: row for row in member_status_rows()}[first.profile_id]["failed_attempts"] == 0
+
+
+@pytest.mark.django_db
+def test_declared_product_and_device_are_separate(review: ReviewRecord) -> None:
+    from apps.analysis.services.structured_engine import _provider_input
+
+    review.raw_data = {"device_source": "来自\uff1a荣耀Power2"}
+    review.save(update_fields=["raw_data"])
+    request = _provider_input(review, review.content)
+    assert request.device_source == "来自\uff1a荣耀Power2"
+    assert request.product_model == review.product.name
+    assert request.content == review.content
+    result = payload(review.content)
+    result["aspects"][0]["target_product"] = "荣耀power 2"
+    provider = StructuredProvider([json.dumps(result)])
+    run = analyze_content(review.pk, provider)
+    assert provider.calls == 1
+    assert run.status == StructuredRunStatus.SUCCEEDED
+    assert run.structured_analysis.model_mentions == [review.product.name]
+    assert OpinionAspect.objects.get(analysis__run=run).target_product == review.product.name
+
+
+def test_source_mentions_do_not_authorize_invented_targets() -> None:
+    from ai.validation import validate_structured_payload
+
+    from apps.analysis.services.structured_engine import _normalize_structured_payload
+
+    source = "荣耀 Power 2 信号不稳定"
+    result = payload(source)
+    result["aspects"][0]["target_product"] = "荣耀Power2"
+    fixed = _normalize_structured_payload(result, source, "测试机")
+    assert fixed["model_mentions"] == ["测试机", "荣耀Power2"]
+    assert validate_structured_payload(fixed, source).valid
+    for name in ("荣耀Power", "荣耀Power3", "未知设备"):
+        result = payload(source)
+        result["model_mentions"] = [name]
+        result["aspects"][0]["target_product"] = name
+        fixed = _normalize_structured_payload(result, source, "测试机")
+        assert fixed["model_mentions"] == ["测试机"]
+        assert not validate_structured_payload(fixed, source).valid

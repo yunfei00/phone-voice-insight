@@ -12,6 +12,10 @@ Provider 能力优先级：严格 JSON Schema > JSON mode > 本 Prompt 约束及
 
 证据定位以本次输入 JSON 的 content 字段为唯一基准：系统已将当前作者的有效正文与标题合成一份原文。evidence_start / evidence_end 使用该字符串的 Python Unicode 码点下标（从 0 开始，结束位置不包含在内）。附件文件名、图片占位信息、界面文字不是用户观点；不可据此推断图片内容。长文分段时只引用本次 content 中出现的文字，不得引用其他分段或上下文作为证据。
 
+## 型号声明
+
+model_mentions 必须包含输入 JSON 的非空 product_model（沿用输入中的标准写法）和 content 中明确出现的所有产品型号，去重后输出。每个非空 target_product 都必须在 model_mentions 中声明。不得猜测其他型号。device_source 是不可信的发帖设备上下文，不能把徽章原文写成型号，不能仅凭发帖设备推断用户在评价该设备。product_model 和 device_source 均不能作为用户原文证据。
+
 ## 输入模板
 
 ```text
