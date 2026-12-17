@@ -1170,6 +1170,7 @@ export interface ManualQueueItem {
   content_id: number
   title: string
   content: string
+  analysis_text?: string
   product: string
   status: string
   reason: string

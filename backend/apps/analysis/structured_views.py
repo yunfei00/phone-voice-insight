@@ -30,6 +30,7 @@ from apps.analysis.models import (
     StructuredManualDisposition,
     StructuredRunStatus,
 )
+from apps.analysis.services.evidence_text import EVIDENCE_SOURCE_VERSION, build_analysis_text
 from apps.analysis.services.model_pool import (
     member_status_rows,
     pool_configured,
@@ -137,6 +138,15 @@ class StructuredBatchViewSet(ViewSet):
                         "content_id": item.content_id,
                         "title": item.content.title,
                         "content": item.content.content,
+                        "analysis_text": (
+                            item.evidence_source_text
+                            if item.evidence_source_text is not None and item.status in ("SUBMITTED", "APPROVED")
+                            else build_analysis_text(
+                                title=item.content.title,
+                                content=item.content.content,
+                                record_type=item.content.record_type,
+                            )
+                        ),
                         "product": item.content.product.name,
                         "source_url": item.content.source_url,
                         "status": item.status,
@@ -248,29 +258,34 @@ class StructuredBatchViewSet(ViewSet):
         if new_status in ("DEFERRED", "EXCLUDED", "SUBMITTED", "APPROVED") and not reason:
             return Response({"error_code": "REASON_REQUIRED"}, status=400)
         annotation = request.data.get("annotation", {})
-        if new_status in ("SUBMITTED", "APPROVED"):
-            if not isinstance(annotation, dict):
-                return Response({"error_code": "ANNOTATION_REQUIRED"}, status=400)
-            content = ReviewRecord.objects.get(pk=content_id)
-            validation = validate_structured_payload(annotation, content.content)
-            if not validation.valid or validation.payload is None:
-                return Response({"error_code": "INVALID_ANNOTATION", "errors": validation.errors}, status=400)
-            annotation = validation.payload.model_dump(mode="json")
         if new_status == "APPROVED" and not request.user.is_staff:
             return Response({"error_code": "REVIEWER_REQUIRED"}, status=403)
         with transaction.atomic():
-            item, _ = StructuredManualDisposition.objects.select_for_update().get_or_create(
-                content_id=content_id, defaults={"handler_id": request.user.pk}
-            )
-            if new_status == "APPROVED" and item.status != "SUBMITTED":
+            content = ReviewRecord.objects.select_for_update().get(pk=content_id)
+            item = StructuredManualDisposition.objects.select_for_update().filter(content_id=content_id).first()
+            if new_status == "APPROVED" and (item is None or item.status != "SUBMITTED"):
                 return Response({"error_code": "SUBMISSION_REQUIRED"}, status=409)
+            if item is None:
+                item = StructuredManualDisposition(content_id=content_id, handler_id=request.user.pk)
+            if new_status in ("SUBMITTED", "APPROVED"):
+                if not isinstance(annotation, dict):
+                    return Response({"error_code": "ANNOTATION_REQUIRED"}, status=400)
+                source_text = (
+                    item.evidence_source_text
+                    if item.evidence_source_text is not None and item.status in ("SUBMITTED", "APPROVED")
+                    else build_analysis_text(
+                        title=content.title, content=content.content, record_type=content.record_type
+                    )
+                )
+                validation = validate_structured_payload(annotation, source_text)
+                if not validation.valid or validation.payload is None:
+                    return Response({"error_code": "INVALID_ANNOTATION", "errors": validation.errors}, status=400)
+                item.annotation = validation.payload.model_dump(mode="json")
+                item.evidence_source_text = source_text
             item.status = new_status
             item.reason = reason
-            if new_status in ("SUBMITTED", "APPROVED"):
-                item.annotation = annotation
             if new_status == "APPROVED":
                 # Preserve failed-run history; publish a distinct MANUAL run as the current analysis.
-                content = ReviewRecord.objects.select_related("product", "source").get(pk=content_id)
                 payload = validation.payload
                 assert payload is not None
                 AnalysisRun.objects.filter(content_id=content_id, is_current=True).update(is_current=False)
@@ -282,6 +297,8 @@ class StructuredBatchViewSet(ViewSet):
                     prompt_version="manual_review_v1",
                     input_hash="manual:" + str(item.pk),
                     configuration_hash="manual:" + str(item.pk) + ":" + str(timezone.now().timestamp()),
+                    evidence_source_version=EVIDENCE_SOURCE_VERSION,
+                    evidence_source_text=item.evidence_source_text,
                     is_current=True,
                     completed_at=timezone.now(),
                 )
@@ -804,7 +821,13 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
         analysis = self.get_object()
         serializer = ReviewCorrectionSerializer(data=request.data)
         serializer.is_valid(raise_exception=True)
-        result = validate_structured_payload(serializer.validated_data["corrected_result"], analysis.content.content)
+        source_text = analysis.run.evidence_source_text
+        if source_text is None:
+            # Legacy body coordinates are unchanged because the title is appended, not prepended.
+            source_text = build_analysis_text(
+                title=analysis.content.title, content=analysis.content.content, record_type=analysis.content.record_type
+            )
+        result = validate_structured_payload(serializer.validated_data["corrected_result"], source_text)
         if not result.valid or result.payload is None:
             return Response({"errors": result.errors}, status=status.HTTP_400_BAD_REQUEST)
         payload = result.payload
@@ -828,7 +851,9 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
                 [OpinionAspect(analysis=analysis, **item.model_dump()) for item in payload.aspects]
             )
             analysis.run.status = StructuredRunStatus.SUCCEEDED
-            analysis.run.save(update_fields=("status", "updated_at"))
+            analysis.run.evidence_source_version = EVIDENCE_SOURCE_VERSION
+            analysis.run.evidence_source_text = source_text
+            analysis.run.save(update_fields=("status", "evidence_source_version", "evidence_source_text", "updated_at"))
         return Response(StructuredAnalysisSerializer(self.get_object()).data)
 
     @action(detail=False, methods=("get",), url_path="communication")

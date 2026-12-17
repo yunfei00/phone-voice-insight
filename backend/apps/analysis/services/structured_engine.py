@@ -19,6 +19,7 @@ from django.db import transaction
 from django.utils import timezone
 
 from apps.analysis.models import AnalysisRun, OpinionAspect, StructuredAnalysis, StructuredPoolItem, StructuredRunStatus
+from apps.analysis.services.evidence_text import EVIDENCE_SOURCE_VERSION, build_analysis_text
 from apps.reviews.models import ReviewRecord
 
 PROMPT_VERSION = "structured_analysis_v1"
@@ -99,22 +100,27 @@ def _approved_example_prompt(review: ReviewRecord) -> str:
         .order_by("-reviewed_at")[:100]
     )
     ranked = []
+    source_text = build_analysis_text(title=review.title, content=review.content, record_type=review.record_type)
     for example in candidates:
-        source = example.content.content or ""
+        source = example.evidence_source_text
+        if source is None:
+            source = build_analysis_text(
+                title=example.content.title, content=example.content.content, record_type=example.content.record_type
+            )
         if not source or not example.annotation:
             continue
-        similarity = difflib.SequenceMatcher(None, (review.content or "")[:300], source[:300], autojunk=False).ratio()
+        similarity = difflib.SequenceMatcher(None, source_text[:300], source[:300], autojunk=False).ratio()
         if similarity >= 0.35:
-            ranked.append((similarity, example))
+            ranked.append((similarity, example, source))
     ranked.sort(key=lambda item: item[0], reverse=True)
     if not ranked:
         return ""
     samples = [
         {
-            "source_excerpt": item.content.content[:400],
+            "source_excerpt": source[:400],
             "reviewed_result": item.annotation,
         }
-        for _, item in ranked[:2]
+        for _, item, source in ranked[:2]
     ]
     result = json.dumps(samples, ensure_ascii=False)
     return (
@@ -124,12 +130,12 @@ def _approved_example_prompt(review: ReviewRecord) -> str:
     )
 
 
-def _provider_input(review: ReviewRecord) -> ReviewAnalysisInput:
+def _provider_input(review: ReviewRecord, source_text: str) -> ReviewAnalysisInput:
     return ReviewAnalysisInput(
         review_id=str(review.id),
         product_model=review.product.name,
-        content=review.content,
-        title=review.title or None,
+        content=source_text,
+        title=None,
         source=review.source.code,
         record_type=review.record_type,
         author_role=review.author_role,
@@ -140,8 +146,8 @@ def _provider_input(review: ReviewRecord) -> ReviewAnalysisInput:
     )
 
 
-def _identity(review: ReviewRecord, provider: AIProvider) -> tuple[str, str]:
-    input_hash = hashlib.sha256(f"{review.title}\x1f{review.content}".encode()).hexdigest()
+def _identity(source_text: str, provider: AIProvider) -> tuple[str, str]:
+    input_hash = hashlib.sha256(f"{EVIDENCE_SOURCE_VERSION}\x1f{source_text}".encode()).hexdigest()
     material = "\x1f".join(
         (input_hash, provider.provider_name, provider.model, PROMPT_VERSION, TAXONOMY_VERSION, SCHEMA_VERSION)
     )
@@ -216,11 +222,12 @@ def _create_run(
     review: ReviewRecord,
     provider: AIProvider,
     *,
+    source_text: str,
     force: bool,
     batch_id: int | None,
     pool_claim: tuple[int, str] | None = None,
 ) -> tuple[AnalysisRun, bool]:
-    input_hash, configuration_hash = _identity(review, provider)
+    input_hash, configuration_hash = _identity(source_text, provider)
     with transaction.atomic():
         ReviewRecord.objects.select_for_update().get(pk=review.pk)
         item = _owned_item(pool_claim) if pool_claim else None
@@ -246,6 +253,8 @@ def _create_run(
             model=provider.model,
             input_hash=input_hash,
             configuration_hash=configuration_hash,
+            evidence_source_version=EVIDENCE_SOURCE_VERSION,
+            evidence_source_text=source_text,
             started_at=timezone.now(),
         )
         if item:
@@ -300,12 +309,14 @@ def _request_with_empty_retry(
         )
 
 
-def _analyze_long_text(review: ReviewRecord, provider: AIProvider) -> tuple[StructuredAnalysisPayload, int, int, int]:
+def _analyze_long_text(
+    review: ReviewRecord, provider: AIProvider, source_text: str
+) -> tuple[StructuredAnalysisPayload, int, int, int]:
     """Analyze bounded text segments and restore evidence positions to the full post."""
     payloads: list[StructuredAnalysisPayload] = []
     latency = prompt_tokens = completion_tokens = 0
-    base_input = _provider_input(review)
-    for offset, segment in _text_segments(review.content):
+    base_input = _provider_input(review, source_text)
+    for offset, segment in _text_segments(source_text):
         feedback = ""
         for _attempt in range(2):
             response = _request_with_empty_retry(
@@ -342,7 +353,7 @@ def _analyze_long_text(review: ReviewRecord, provider: AIProvider) -> tuple[Stru
     merged["overall_sentiment"] = first.overall_sentiment if len(sentiments) == 1 else "MIXED"
     merged["summary"] = "；".join(item.summary for item in payloads if item.summary)[:500]
     merged["relevance"] = "RELEVANT" if any(item.relevance == "RELEVANT" for item in payloads) else first.relevance
-    result = validate_structured_payload(merged, review.content)
+    result = validate_structured_payload(merged, source_text)
     if not result.valid or result.payload is None:
         raise ValueError("LONG_POST_MERGE_FAILED: " + "; ".join(result.errors))
     return result.payload, latency, prompt_tokens, completion_tokens
@@ -358,27 +369,33 @@ def analyze_content(
     pool_claim: tuple[int, str] | None = None,
 ) -> AnalysisRun:
     review = ReviewRecord.objects.select_related("product", "source").get(pk=content_id)
-    run, should_execute = _create_run(review, provider, force=force, batch_id=batch_id, pool_claim=pool_claim)
+    source_text = build_analysis_text(title=review.title, content=review.content, record_type=review.record_type)
+    run, should_execute = _create_run(
+        review, provider, source_text=source_text, force=force, batch_id=batch_id, pool_claim=pool_claim
+    )
     if not should_execute:
+        return run
+    if not source_text.strip():
+        _persist_failure(run, "SOURCE_NO_ANALYZABLE_TEXT", "无有效文本，未调用模型", pool_claim=pool_claim)
         return run
     feedback = ""
     last_response: AIProviderResponse | None = None
     try:
-        if len(review.content) > 3000:
-            payload, latency, prompt_tokens, completion_tokens = _analyze_long_text(review, provider)
+        if len(source_text) > 3000:
+            payload, latency, prompt_tokens, completion_tokens = _analyze_long_text(review, provider, source_text)
             run.attempt_count = 1
             _persist_success(run, payload, latency, prompt_tokens, completion_tokens, pool_claim=pool_claim)
             return run
         for attempt in range(max_retries + 1):
             run.attempt_count = attempt + 1
             response = _request_with_empty_retry(
-                provider, _provider_input(review), _prompt() + _approved_example_prompt(review), feedback
+                provider, _provider_input(review, source_text), _prompt() + _approved_example_prompt(review), feedback
             )
             last_response = response
             result: StructuredValidationResult | None
             try:
-                decoded = _normalize_structured_payload(_decode(response.content), review.content)
-                result = validate_structured_payload(decoded, review.content)
+                decoded = _normalize_structured_payload(_decode(response.content), source_text)
+                result = validate_structured_payload(decoded, source_text)
             except (json.JSONDecodeError, ValueError) as exc:
                 result = None
                 feedback = f"INVALID_JSON:{exc}"

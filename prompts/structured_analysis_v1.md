@@ -10,6 +10,8 @@
 
 Provider 能力优先级：严格 JSON Schema > JSON mode > 本 Prompt 约束及本地校验。失败最多重试配置规定的有限次数，并记录错误。
 
+证据定位以本次输入 JSON 的 content 字段为唯一基准：系统已将当前作者的有效正文与标题合成一份原文。evidence_start / evidence_end 使用该字符串的 Python Unicode 码点下标（从 0 开始，结束位置不包含在内）。附件文件名、图片占位信息、界面文字不是用户观点；不可据此推断图片内容。长文分段时只引用本次 content 中出现的文字，不得引用其他分段或上下文作为证据。
+
 ## 输入模板
 
 ```text

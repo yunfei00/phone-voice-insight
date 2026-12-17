@@ -332,9 +332,11 @@ def finish_item(claim: tuple[int, str], member_id: int, run: AnalysisRun | None,
     else:
         code = error or (run.error_code if run else "POOL_ITEM_ERROR")
         item.error_code = code
-        if member:
+        if member and code != "SOURCE_NO_ANALYZABLE_TEXT":
             mark_service_failed(member.profile.service_id, code)
-        if code in QUALITY_ERRORS:
+        if code == "SOURCE_NO_ANALYZABLE_TEXT":
+            item.status = "FAILED"  # No model invocation; switching models cannot supply missing text.
+        elif code in QUALITY_ERRORS:
             item.quality_failures += 1
             if member_id not in item.attempted_members:
                 item.attempted_members = [*item.attempted_members, member_id]
@@ -551,6 +553,7 @@ def member_status_rows(*, since: datetime | None = None) -> list[dict[str, Any]]
     latest_failure = (
         runs.filter(pool_profile_id=OuterRef("pool_profile_id"), status=StructuredRunStatus.FAILED)
         .exclude(error_code__startswith="POOL_")
+        .exclude(error_code="SOURCE_NO_ANALYZABLE_TEXT")
         .order_by("-pk")
     )
     counts = {
@@ -572,6 +575,7 @@ def member_status_rows(*, since: datetime | None = None) -> list[dict[str, Any]]
                         "POOL_WORKER_INTERRUPTED",
                         "POOL_BATCH_STOPPED",
                         "POOL_MODEL_UNAVAILABLE",
+                        "SOURCE_NO_ANALYZABLE_TEXT",
                     )
                 )
                 & ~Q(error_code__startswith="SKIPPED_"),

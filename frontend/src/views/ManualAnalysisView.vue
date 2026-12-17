@@ -220,8 +220,12 @@ function validSourceUrl(url: string | undefined): string {
     return ''
   }
 }
+function analysisText(item: ManualQueueItem): string {
+  return item.analysis_text ?? item.content
+}
 function evidenceOffset(source: string, evidence: string): number {
-  return source.indexOf(evidence)
+  const index = source.indexOf(evidence)
+  return index < 0 ? -1 : Array.from(source.slice(0, index)).length
 }
 async function submit() {
   const item = selected.value
@@ -241,7 +245,7 @@ async function submit() {
       return
     }
     const evidence = aspect.evidence_text
-    const start = evidenceOffset(item.content, evidence)
+    const start = evidenceOffset(analysisText(item), evidence)
     if (!evidence || start < 0) {
       ElMessage.warning('证据原文必须是帖子中连续出现的一段文字，请直接复制原文')
       return
@@ -262,7 +266,7 @@ async function submit() {
       relation_type: 'SELF',
       evidence_text: evidence,
       evidence_start: start,
-      evidence_end: start + evidence.length,
+      evidence_end: start + Array.from(evidence).length,
       confidence: 1,
       review_required: false,
     })
@@ -422,7 +426,7 @@ onMounted(load)
             >在新窗口打开原始帖子</el-link
           ><span v-else>暂无原帖链接，请以平台已采集的原文为准</span>
         </p>
-        <el-input :model-value="selected.content" type="textarea" :rows="5" readonly />
+        <el-input :model-value="analysisText(selected)" type="textarea" :rows="5" readonly />
         <h3>二、填写整体判断</h3>
         <el-form label-position="top">
           <el-row :gutter="12">
@@ -544,7 +548,7 @@ onMounted(load)
               placeholder="例如：拍照十分钟后手机背面特别烫"
             />
             <span
-              v-if="aspect.evidence_text && !selected.content.includes(aspect.evidence_text)"
+              v-if="aspect.evidence_text && !analysisText(selected).includes(aspect.evidence_text)"
               class="error"
               >证据未在原文中找到，请复制原文，不要改写</span
             >

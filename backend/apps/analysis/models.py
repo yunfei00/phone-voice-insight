@@ -270,6 +270,8 @@ class AnalysisRun(TimeStampedModel):
     schema_version = models.CharField(max_length=30, default="1.0.0")
     input_hash = models.CharField(max_length=64, db_index=True)
     configuration_hash = models.CharField(max_length=64, db_index=True)
+    evidence_source_version = models.CharField(max_length=30, default="content-v1")
+    evidence_source_text = models.TextField(null=True, blank=True)
     is_current = models.BooleanField(default=True, db_index=True)
     started_at = models.DateTimeField(null=True, blank=True)
     completed_at = models.DateTimeField(null=True, blank=True)
@@ -370,6 +372,7 @@ class StructuredManualDisposition(TimeStampedModel):
     failure_category = models.CharField(max_length=40, default="UNKNOWN")
     reason = models.TextField(blank=True)
     annotation = models.JSONField(default=dict, blank=True)
+    evidence_source_text = models.TextField(null=True, blank=True)
     handler = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL, related_name="manual_structured_handled"
     )
