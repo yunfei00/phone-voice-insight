@@ -189,6 +189,25 @@ def _attachment_line(value: str, filenames: set[str], *, inside_attachment: bool
     )
 
 
+def is_legacy_attachment_placeholder(content: str, *, image_hint: bool = False) -> bool:
+    """Recognize attachment-only legacy bodies; never strip mixed author text."""
+    lines = [unicodedata.normalize("NFKC", " ".join(line.split())) for line in content.splitlines() if line.strip()]
+    if not lines:
+        return False
+    file_seen = metadata_seen = False
+    for line in lines:
+        if _IMAGE_FILE.fullmatch(line):
+            file_seen = True
+        elif _FILE_STATS.fullmatch(line):
+            file_seen = file_seen or not line.startswith("(")
+            metadata_seen = True
+        elif _DOWNLOAD_COUNT.fullmatch(line) or _UPLOAD_TIME.fullmatch(line):
+            metadata_seen = True
+        elif line not in _ATTACHMENT_UI and line not in _UI_TEXT:
+            return False
+    return (file_seen and metadata_seen) or (image_hint and (file_seen or metadata_seen))
+
+
 def extract_post_content(node: Tag | None, *, page_url: str) -> PostContent:
     if node is None:
         return PostContent()

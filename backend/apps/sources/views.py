@@ -73,7 +73,7 @@ class SourceTargetViewSet(ModelViewSet):
                 lease, _ = CollectionSourceLease.objects.get_or_create(source=target.source)
                 lease = CollectionSourceLease.objects.select_for_update().get(pk=lease.pk)
                 now = timezone.now()
-                if lease.owner_task_id and lease.expires_at and lease.expires_at > now:
+                if (lease.owner_task_id or lease.owner_token) and lease.expires_at and lease.expires_at > now:
                     return Response(
                         {"detail": "荣耀来源正在采集; 请待任务结束后测试", "code": "SOURCE_BUSY"},
                         status=status.HTTP_409_CONFLICT,

@@ -17,7 +17,7 @@ from apps.analysis.models import (
     StructuredPoolMember,
     StructuredRunStatus,
 )
-from apps.analysis.services.model_pool import pool_configured, prepare_pool_batch
+from apps.analysis.services.model_pool import RAW_HISTORY_REPAIR_VERSION, pool_configured, prepare_pool_batch
 from apps.reviews.models import PendingHonorReview, ReviewRecord, VoiceAutomationSetting
 
 logger = logging.getLogger(__name__)
@@ -47,7 +47,7 @@ def pending_records(product_id: int | None = None, brand_id: int | None = None) 
 
 def automatic_candidates() -> QuerySet[ReviewRecord]:
     exhausted = StructuredPoolItem.objects.filter(
-        status="FAILED", batch__corpus_version__in=(RAW_VERSION, RAW_AUTO_VERSION)
+        status="FAILED", batch__corpus_version__in=(RAW_VERSION, RAW_AUTO_VERSION, RAW_HISTORY_REPAIR_VERSION)
     ).values("content_id")
     return pending_records().exclude(pk__in=exhausted)
 

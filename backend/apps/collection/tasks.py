@@ -34,6 +34,7 @@ from apps.collection.services.orchestration import (
     recover_stale_stopping_tasks,
     release_source_lease,
     shared_collection_allowed,
+    source_lease_conflict,
 )
 from apps.sources.models import DataSource, SourceTarget, TargetValidationStatus
 
@@ -70,8 +71,10 @@ def enqueue_collection_task(
             return None
         now = timezone.now()
         lease = CollectionSourceLease.objects.select_for_update().filter(source_id=task.source_target.source_id).first()
-        if lease and lease.owner_task_id not in (None, task.id) and lease.expires_at and lease.expires_at > now:
-            task.waiting_reason = f"等待同来源任务 #{lease.owner_task_id} 完成"
+        if lease and source_lease_conflict(lease, task_id=task.id, now=now):
+            task.waiting_reason = (
+                f"等待同来源任务 #{lease.owner_task_id} 完成" if lease.owner_task_id else "等待历史修复完成"
+            )
             task.save(update_fields=("waiting_reason", "updated_at"))
             return None
         if not force and task.dispatched_at and task.dispatched_at > now - DISPATCH_RETRY_AFTER:
@@ -126,7 +129,7 @@ def run_collection_task(_self: Task, task_id: int, dispatch_token: str | None = 
     except CollectionSourceBusy as exc:
         mark_task_waiting(
             task_id,
-            reason=f"等待同来源任务 #{exc.task_id} 完成",
+            reason=f"等待同来源任务 #{exc.task_id} 完成" if exc.task_id is not None else "等待历史修复完成",
             dispatch_token=UUID(dispatch_token),
         )
         return {"status": "waiting", "reason": "source_busy", "owner_task_id": exc.task_id}

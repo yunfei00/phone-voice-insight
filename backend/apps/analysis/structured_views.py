@@ -28,6 +28,7 @@ from apps.analysis.models import (
     OpinionAspect,
     StructuredAnalysis,
     StructuredManualDisposition,
+    StructuredPoolItem,
     StructuredRunStatus,
 )
 from apps.analysis.services.evidence_text import EVIDENCE_SOURCE_VERSION, build_analysis_text
@@ -39,6 +40,7 @@ from apps.analysis.services.model_pool import (
     statistics_reset_at,
 )
 from apps.analysis.services.raw_workbench import enqueue_raw_batches, raw_progress
+from apps.analysis.services.vision_input import attachment_urls
 from apps.analysis.structured_serializers import (
     AnalysisRunSerializer,
     OpinionAspectSerializer,
@@ -752,6 +754,17 @@ class StructuredBatchViewSet(ViewSet):
                 failed_ids = list(items.values_list("content_id", flat=True))
                 if not failed_ids:
                     return Response({"error_code": "NO_FAILED_ITEMS"}, status=status.HTTP_409_CONFLICT)
+                changed = []
+                for item in items.select_related("content").iterator(chunk_size=500):
+                    prefer_vision = bool(attachment_urls(item.content.raw_data))
+                    if item.prefer_vision != prefer_vision:
+                        item.prefer_vision = prefer_vision
+                        changed.append(item)
+                    if len(changed) >= 500:
+                        StructuredPoolItem.objects.bulk_update(changed, ["prefer_vision"])
+                        changed.clear()
+                if changed:
+                    StructuredPoolItem.objects.bulk_update(changed, ["prefer_vision"])
                 items.update(status="PENDING", quality_failures=0, attempted_members=[], error_code="")
                 original.failed_count = max(0, original.failed_count - len(failed_ids))
                 original.save(update_fields=("failed_count", "updated_at"))
