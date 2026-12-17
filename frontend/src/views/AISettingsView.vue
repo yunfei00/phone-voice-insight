@@ -35,6 +35,9 @@ const tab = ref('services')
 const editorOpen = ref(false)
 const automaticName = ref(false)
 const supportsVision = ref(false)
+function modelSupportsVision(id: number): boolean {
+  return Boolean(assistantModels.value?.results.find((item) => item.id === id)?.supports_vision)
+}
 const ollamaKeepAlive = ref<AssistantModelProfile['ollama_keep_alive']>('')
 const ollamaNumCtx = ref<number | null>(null)
 const managedProfile = computed(
@@ -449,14 +452,14 @@ onMounted(() => {
           >保存分析模型池</el-button
         >
       </div>
-      <p>带图片的任务优先分配给启用了视觉能力的可用模型；纯文本继续并行处理，视觉不可用时仅分析已有文本。</p>
+      <p>有图任务优先分配视觉模型；不可用时仅分析已有文本。</p>
       <p>
         已选 {{ structuredSelection.length }} 个模型，总并发 {{ totalPoolConcurrency }}（上限32）。
       </p>
       <div v-for="id in structuredSelection" :key="id" class="pool-member-config">
         <template v-if="structuredOptions[id]">
           <strong>{{ assistantModels?.results.find((item) => item.id === id)?.name || id }}</strong>
-          <el-tag v-if="assistantModels?.results.find((item) => item.id === id)?.supports_vision" type="success">视觉</el-tag>
+          <el-tag v-if="modelSupportsVision(id)" type="success">视觉</el-tag>
           <el-tag v-else type="info">文本</el-tag>
           <label>
             并发数
@@ -618,7 +621,9 @@ onMounted(() => {
         </el-form-item>
         <el-form-item v-if="selectedProfileId !== null" label="视觉能力（结构化分析）">
           <el-switch v-model="supportsVision" active-text="支持图片输入" inactive-text="纯文本" />
-          <div class="field-hint">仅对确实支持图片输入的模型启用。开启后结构化分析可能将附件图片发送到此模型服务（包括在线服务）。</div>
+          <div class="field-hint">
+            仅对支持图片输入的模型启用。附件图片可能发送到此模型服务（包括在线服务）。
+          </div>
         </el-form-item>
         <div class="advanced-grid">
           <el-form-item label="思考模式">

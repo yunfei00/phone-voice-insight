@@ -883,7 +883,7 @@ class VisionProvider(StructuredProvider):
 @pytest.fixture
 def vision_image_loader(monkeypatch):  # type: ignore[no-untyped-def]
     image = VisionImage(mime_type="image/png", data_base64="aW1hZ2U=")
-    monkeypatch.setattr("apps.analysis.services.structured_engine.load_vision_images", lambda data: ([image], ""))
+    monkeypatch.setattr("apps.analysis.services.structured_engine.load_vision_images", lambda _data: ([image], ""))
     return image
 
 
@@ -902,6 +902,7 @@ def test_vision_keeps_text_evidence_and_marks_for_review(review, vision_image_lo
 
 @pytest.mark.django_db
 def test_image_only_vision_never_fabricates_text_aspects(review, vision_image_loader):  # type: ignore[no-untyped-def]
+    del vision_image_loader
     review.content = ""
     review.raw_data = _vision_metadata()
     review.save(update_fields=("content", "raw_data"))
@@ -920,7 +921,7 @@ def test_text_fallback_when_no_visual_model(review, monkeypatch):  # type: ignor
     review.raw_data = _vision_metadata()
     review.save(update_fields=("raw_data",))
 
-    def never_download(raw):  # type: ignore[no-untyped-def]
+    def never_download(_raw):  # type: ignore[no-untyped-def]
         raise AssertionError("text model must not fetch images")
 
     monkeypatch.setattr("apps.analysis.services.structured_engine.load_vision_images", never_download)
@@ -933,6 +934,7 @@ def test_text_fallback_when_no_visual_model(review, monkeypatch):  # type: ignor
 
 @pytest.mark.django_db
 def test_pool_vision_priority_and_statistics(pool_batch, review, vision_image_loader):  # type: ignore[no-untyped-def]
+    del vision_image_loader
     batch, first, second = pool_batch
     review.raw_data = _vision_metadata()
     review.save(update_fields=("raw_data",))

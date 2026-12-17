@@ -103,9 +103,8 @@ def test_allowlisted_image_reference() -> None:
 
 
 def test_reject_private_dns_result(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(
-        socket, "getaddrinfo", lambda *args, **kwargs: [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
-    )
+    addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 443))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: addresses)
     with pytest.raises(ValueError):
         vision_input._public_ips("cdn.example.com")
 
@@ -128,6 +127,7 @@ def test_load_image_limits_and_partial_coverage(monkeypatch: pytest.MonkeyPatch)
     urls = []
 
     def download(url: str, *, deadline: float, byte_limit: int) -> tuple[bytes, str]:
+        assert deadline > 0
         assert byte_limit <= vision_input.MAX_IMAGE_BYTES
         urls.append(url)
         return png, "image/png"

@@ -139,7 +139,9 @@ onUnmounted(() => {
       <el-table-column label="成功处理（条）" width="155" sortable prop="processed_count">
         <template #default="{ row }">
           <strong>{{ row.processed_count?.toLocaleString() ?? '—' }}</strong>
-          <div class="vision-counts">视觉 {{ row.vision_processed_count ?? 0 }} · 降级 {{ row.text_fallback_count ?? 0 }}</div>
+          <div class="vision-counts">
+            视觉 {{ row.vision_processed_count ?? 0 }} · 降级 {{ row.text_fallback_count ?? 0 }}
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="分析失败（次）" width="100" sortable prop="failed_attempts">
