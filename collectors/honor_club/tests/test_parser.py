@@ -16,6 +16,7 @@ from collectors.base import (
 from collectors.honor_club import HonorClubCollector
 from collectors.honor_club.client import DEFAULT_USER_AGENT, HonorClubClient
 from collectors.honor_club.date_parser import parse_honor_datetime
+from collectors.honor_club.normalizer import build_fallback_external_id
 from collectors.honor_club.parser import (
     extract_topic_identity,
     extract_topic_page_count,
@@ -476,3 +477,180 @@ def test_shared_fmty_selects_device_badge_in_every_floor(region_first: bool) -> 
         "honor_post:102": None,
         "honor_post:103": None,
     }
+
+
+def test_attachment_metadata_only_thread_falls_back_to_title() -> None:
+    html = """
+    <div class="hbtTbox"><h1>荣耀Power2信号不稳定</h1></div>
+    <div class="wapFirstThread">
+      <div class="imagebox">
+        <img src="/static/loading.gif" data-original="//cdn.example.com/IMG_001.jpg?token=secret">
+        <div class="attnm"><a href="//cdn.example.com/IMG_001.jpg">IMG_001.jpg</a></div>
+        <div class="aimg_tip">文件大小 1.2 MB<br>下载次数: 2</div>
+        <span>上传于 2026-12-16 10:23</span>
+      </div>
+      <span>IMG_001.jpg (1.2 MB, 下载次数: 2)</span>
+      <span>点击查看大图</span>
+    </div>
+    """
+    row = parse_thread_page(
+        html, thread_id="101", thread_url="https://club.honor.com/cn/thread-101-1-1.html", listing_data={}
+    )[0]
+    assert row.payload["title"] == row.payload["content"] == "荣耀Power2信号不稳定"
+    metadata = row.payload["raw_data"]
+    assert metadata["has_image"] is True
+    assert metadata["image_count"] == 1
+    assert metadata["image_attachments"] == [{"url": "https://cdn.example.com/IMG_001.jpg"}]
+    assert metadata["parsed_text_source"] == "title"
+    assert metadata["has_analyzable_text"] is True
+    assert "secret" not in str(metadata)
+
+
+def test_attachment_cleaning_preserves_user_caption_and_text() -> None:
+    html = """
+    <h1 id="thread_subject">续航反馈</h1>
+    <div id="post_100"><div id="postmessage_100">
+      <p>下载附件后发现无法打开。</p>
+      <div class="imagebox">
+        <a href="/images/full.jpg"><img src="/images/thumb.jpg"></a>
+        <span class="attachment-info">full.jpg<br>下载次数: 1</span>
+        <p>这张图显示电量从90%掉到60%。</p>
+      </div>
+      <p>我在正文里提到 screenshot.jpg</p>
+      <p>图片下载失败后系统卡死。</p>
+      <blockquote><img src="/images/quote.jpg">引用内容</blockquote>
+      <img class="smiley" src="/static/smiley/hello.gif">
+    </div></div>
+    """
+    row = parse_thread_page(
+        html, thread_id="100", thread_url="https://club.honor.com/cn/thread-100-1-1.html", listing_data={}
+    )[0]
+    assert row.payload["content"] == (
+        "下载附件后发现无法打开。\n这张图显示电量从90%掉到60%。\n"
+        "我在正文里提到 screenshot.jpg\n图片下载失败后系统卡死。"
+    )
+    assert row.payload["raw_data"]["image_attachments"] == [{"url": "https://club.honor.com/images/full.jpg"}]
+    assert row.payload["raw_data"]["parsed_text_source"] == "body"
+
+
+def test_desktop_adjacent_attachment_list_is_owned_by_its_floor() -> None:
+    html = """
+    <h1 id="thread_subject">主帖标题</h1>
+    <div id="post_100"><div id="postmessage_100">主帖正文</div>
+      <div class="pattl"><a href="/images/main.png">main.png</a><span>下载次数&#65306;0</span></div>
+    </div>
+    <div id="post_101"><div id="postmessage_101">回复正文</div>
+      <div class="pattl"><img src="/images/reply.png"><span>(123 KB, 下载次数: 0)</span></div>
+    </div>
+    """
+    main, reply = parse_thread_page(
+        html, thread_id="100", thread_url="https://club.honor.com/cn/thread-100-1-1.html", listing_data={}
+    )
+    assert main.payload["content"] == "主帖正文"
+    assert main.payload["raw_data"]["image_attachments"] == [{"url": "https://club.honor.com/images/main.png"}]
+    assert reply.payload["content"] == "回复正文"
+    assert reply.payload["raw_data"]["image_attachments"] == [{"url": "https://club.honor.com/images/reply.png"}]
+
+
+def test_image_only_reply_and_nested_comment_are_retained_without_fake_text() -> None:
+    html = """
+    <div class="hbtTbox"><h1>论坛主题</h1></div>
+    <div class="wapFirstThread">主帖正文</div>
+    <div class="hbt-pl" id="pid102">
+      <div class="viewContPl"><div class="imagebox"><img src="/images/reply.png">
+        <span>reply.png</span><span>下载次数: 0</span></div>
+        <div class="comment_box"><div class="comment-item" data-comment-id="501">
+          <div class="comment-content"><img src="/images/nested.png"></div>
+        </div></div>
+      </div>
+    </div>
+    <div class="hbt-pl" id="pid103">
+      <div class="viewContPl"><blockquote><img src="/images/quoted.png"></blockquote></div>
+    </div>
+    """
+    main, reply, nested = parse_thread_page(
+        html, thread_id="100", thread_url="https://club.honor.com/cn/thread-100-1-1.html", listing_data={}
+    )
+    assert main.payload["raw_data"]["image_count"] == 0
+    assert reply.external_id == "honor_post:102"
+    assert nested.external_id == "honor_comment:501"
+    assert nested.payload["parent_external_id"] == reply.external_id
+    for row, name in ((reply, "reply"), (nested, "nested")):
+        assert row.payload["content"] == ""
+        metadata = row.payload["raw_data"]
+        assert metadata["has_image"] is True
+        assert metadata["has_analyzable_text"] is False
+        assert metadata["image_count"] == 1
+        assert metadata["image_attachments"] == [{"url": f"https://club.honor.com/images/{name}.png"}]
+        assert HonorClubCollector().normalize_record(row).content == ""
+
+
+def test_unresolvable_attachment_links_are_not_saved_or_treated_as_text() -> None:
+    html = """
+    <h1 id="thread_subject">截图</h1>
+    <div class="wapFirstThread"><div class="imagebox">
+      <img src="data:image/png;base64,secret">
+      <img src="http://127.0.0.1/a.png">
+      <img src="https://username:password@cdn.example.com/a.png">
+      <img src="/cn/forum.php?mod=attachment&amp;aid=42&amp;token=secret">
+      <img src="/static/loading.gif">
+    </div></div>
+    """
+    row = parse_thread_page(
+        html, thread_id="101", thread_url="https://club.honor.com/cn/thread-101-1-1.html", listing_data={}
+    )[0]
+    assert row.payload["content"] == "截图"
+    assert row.payload["raw_data"]["image_attachments"] == [{"url": ""}] * 5
+    assert row.payload["raw_data"]["image_count"] == 5
+
+
+def test_no_image_filename_is_not_mistaken_for_attachment_metadata() -> None:
+    html = """
+    <h1 id="thread_subject">文件问题</h1>
+    <div class="wapFirstThread"><p>IMG_001.jpg</p><p>传输之后无法打开</p></div>
+    """
+    row = parse_thread_page(
+        html, thread_id="101", thread_url="https://club.honor.com/cn/thread-101-1-1.html", listing_data={}
+    )[0]
+    assert row.payload["content"] == "IMG_001.jpg\n传输之后无法打开"
+    assert row.payload["raw_data"]["image_attachments"] == []
+    assert row.payload["raw_data"]["has_image"] is False
+
+
+def test_nested_fallback_identity_remains_compatible_with_previous_parser() -> None:
+    html = """
+    <div class="hbtTbox"><h1>主题</h1></div>
+    <div class="wapFirstThread">主帖正文</div>
+    <div class="hbt-pl" id="pid102">
+      <div class="viewContPl">回复正文</div>
+      <div class="comment-item" data-published-at="2026-12-17 10:10">
+        <div class="comment-content"><p>信号反馈</p><div class="imagebox">
+          <img src="/images/foo.png"><span>foo.png</span></div></div>
+      </div>
+    </div>
+    """
+    nested = parse_thread_page(
+        html, thread_id="100", thread_url="https://club.honor.com/cn/thread-100-1-1.html", listing_data={}
+    )[-1]
+    assert nested.payload["content"] == "信号反馈"
+    assert nested.external_id == build_fallback_external_id(
+        thread_id="100",
+        floor="nested:102:1",
+        published_at_raw="2026-12-17 10:10",
+        content="信号反馈\nfoo.png",
+    )
+
+
+def test_image_attachment_with_dynamic_download_link_keeps_unresolved_marker() -> None:
+    html = """
+    <h1 id="thread_subject">手机问题截图</h1>
+    <div class="wapFirstThread">
+      <div class="pattl"><a href="/cn/forum.php?mod=attachment&amp;aid=42">IMG_001.jpg</a>
+        <span class="file-size">2 MB</span></div>
+    </div>
+    """
+    row = parse_thread_page(
+        html, thread_id="101", thread_url="https://club.honor.com/cn/thread-101-1-1.html", listing_data={}
+    )[0]
+    assert row.payload["content"] == "手机问题截图"
+    assert row.payload["raw_data"]["image_attachments"] == [{"url": ""}]
