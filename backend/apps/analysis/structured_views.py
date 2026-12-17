@@ -273,7 +273,9 @@ class StructuredBatchViewSet(ViewSet):
                 source_text = (
                     item.evidence_source_text
                     if item.evidence_source_text is not None and item.status in ("SUBMITTED", "APPROVED")
-                    else build_analysis_text(title=content.title, content=content.content, record_type=content.record_type)
+                    else build_analysis_text(
+                        title=content.title, content=content.content, record_type=content.record_type
+                    )
                 )
                 validation = validate_structured_payload(annotation, source_text)
                 if not validation.valid or validation.payload is None:
