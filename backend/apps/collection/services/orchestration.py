@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import datetime, timedelta
 from urllib.parse import urlparse
 from uuid import UUID
 
@@ -41,9 +41,20 @@ class CollectionAlreadyActive(RuntimeError):
 
 
 class CollectionSourceBusy(RuntimeError):
-    def __init__(self, task_id: int) -> None:
-        super().__init__(f"数据来源正在由任务 #{task_id} 采集")
+    def __init__(self, task_id: int | None) -> None:
+        super().__init__(f"数据来源正在由任务 #{task_id} 采集" if task_id is not None else "数据来源正在历史修复")
         self.task_id = task_id
+
+
+def source_lease_conflict(lease: CollectionSourceLease, *, task_id: int, now: datetime) -> bool:
+    return bool(
+        lease.expires_at
+        and lease.expires_at > now
+        and (
+            (lease.owner_task_id is not None and lease.owner_task_id != task_id)
+            or (lease.owner_task_id is None and lease.owner_token is not None)
+        )
+    )
 
 
 class DuplicateCollectionExecution(RuntimeError):
@@ -187,14 +198,41 @@ def acquire_source_lease(task: CollectionTask, execution_token: UUID) -> None:
     lease, _ = CollectionSourceLease.objects.get_or_create(source=task.source_target.source)
     lease = CollectionSourceLease.objects.select_for_update().get(pk=lease.pk)
     now = timezone.now()
-    if lease.owner_task_id not in (None, task.id) and lease.expires_at and lease.expires_at > now:
-        owner_task_id = lease.owner_task_id
-        assert owner_task_id is not None
-        raise CollectionSourceBusy(owner_task_id)
+    if source_lease_conflict(lease, task_id=task.id, now=now):
+        raise CollectionSourceBusy(lease.owner_task_id)
     lease.owner_task = task
     lease.owner_token = execution_token
     lease.expires_at = now + LEASE_TTL
     lease.save(update_fields=("owner_task", "owner_token", "expires_at", "updated_at"))
+
+
+@transaction.atomic
+def acquire_history_repair_lease(source_id: int, token: UUID) -> None:
+    DataSource.objects.select_for_update().get(pk=source_id)
+    lease, _ = CollectionSourceLease.objects.get_or_create(source_id=source_id)
+    lease = CollectionSourceLease.objects.select_for_update().get(pk=lease.pk)
+    now = timezone.now()
+    if lease.expires_at and lease.expires_at > now and (lease.owner_task_id is not None or lease.owner_token):
+        raise CollectionSourceBusy(lease.owner_task_id)
+    lease.owner_task = None
+    lease.owner_token = token
+    lease.expires_at = now + LEASE_TTL
+    lease.save(update_fields=("owner_task", "owner_token", "expires_at", "updated_at"))
+
+
+def renew_history_repair_lease(source_id: int, token: UUID) -> None:
+    now = timezone.now()
+    renewed = CollectionSourceLease.objects.filter(
+        source_id=source_id, owner_task__isnull=True, owner_token=token, expires_at__gt=now
+    ).update(expires_at=now + LEASE_TTL, updated_at=now)
+    if not renewed:
+        raise StaleCollectionExecution("历史修复来源租约已失效")
+
+
+def release_history_repair_lease(source_id: int, token: UUID) -> None:
+    CollectionSourceLease.objects.filter(source_id=source_id, owner_task__isnull=True, owner_token=token).update(
+        owner_token=None, expires_at=None, updated_at=timezone.now()
+    )
 
 
 @transaction.atomic

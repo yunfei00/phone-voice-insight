@@ -45,6 +45,7 @@ logger = logging.getLogger(__name__)
 LEASE_SECONDS = 90
 MAX_WORKERS = 32
 MAX_QUALITY_FAILURES = 4
+RAW_HISTORY_REPAIR_VERSION = "raw-history-repair-v1"
 ACTIVE = (AnalysisBatchStatus.PENDING, AnalysisBatchStatus.RUNNING)
 TERMINAL = ("SUCCESS", "FAILED", "SKIPPED")
 SUCCESS_RUNS = (StructuredRunStatus.SUCCEEDED, StructuredRunStatus.REVIEW_REQUIRED)
@@ -226,9 +227,9 @@ def claim_item(batch_id: int, coordinator: str, member_id: int) -> tuple[int, st
         item = StructuredPoolItem.objects.select_for_update().get(pk=candidate.pk)
         if item.status != "PENDING":
             continue
-        if (
-            not batch.corpus_version.startswith("raw-")
-            and StructuredManualDisposition.objects.filter(content_id=item.content_id, status="EXCLUDED").exists()
+        manual = StructuredManualDisposition.objects.filter(content_id=item.content_id)
+        if (batch.corpus_version == RAW_HISTORY_REPAIR_VERSION and manual.exists()) or (
+            not batch.corpus_version.startswith("raw-") and manual.filter(status="EXCLUDED").exists()
         ):
             item.status = "SKIPPED"
             item.error_code = "SKIPPED_MANUAL_EXCLUDED"
