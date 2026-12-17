@@ -542,7 +542,8 @@ def _nested_records(
                         comment_id=comment_id,
                         device_source=_device_badge(node),
                         parent_resolution="post" if parent_pid else "thread_fallback",
-                    ) | extracted.metadata(text=content),
+                    )
+                    | extracted.metadata(text=content),
                 },
             )
         )
@@ -610,7 +611,8 @@ def parse_thread_page(
                 reply_count=listing_data.get("reply_count"),
                 like_count=listing_data.get("like_count"),
                 latest_reply_time=listing_data.get("latest_reply_time"),
-            ) | extracted.metadata(text=content),
+            )
+            | extracted.metadata(text=content),
         },
     )
     records = [thread_record]
@@ -663,7 +665,8 @@ def parse_thread_page(
                         post_id=pid,
                         floor=floor,
                         device_source=_device_badge(container),
-                    ) | extracted_reply.metadata(text=reply_content),
+                    )
+                    | extracted_reply.metadata(text=reply_content),
                 },
             )
         )

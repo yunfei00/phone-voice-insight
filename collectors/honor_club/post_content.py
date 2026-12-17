@@ -39,7 +39,9 @@ _UPLOAD_TIME = re.compile(
     r"^(?:上传于|上传时间\s*[:：]?|上传)\s*\d{1,4}[-/]\d{1,2}(?:[-/]\d{1,2})?"
     r"(?:\s+\d{1,2}:\d{2}(?::\d{2})?)?$"
 )
-_IMAGE_PLACEHOLDER = re.compile(r"(?:^|/)(?:loading|lazyload|spacer|blank|transparent|placeholder)(?:[._-][^/]*)?$", re.I)
+_IMAGE_PLACEHOLDER = re.compile(
+    r"(?:^|/)(?:loading|lazyload|spacer|blank|transparent|placeholder)(?:[._-][^/]*)?$", re.I
+)
 
 
 @dataclass(frozen=True)
@@ -132,7 +134,15 @@ def _image_urls(clone: Tag, page_url: str) -> tuple[str, ...]:
         candidate = linked or next(
             (
                 url
-                for attr in ("data-original", "data-src", "data-lazy-src", "data-original-src", "data-url", "file", "src")
+                for attr in (
+                    "data-original",
+                    "data-src",
+                    "data-lazy-src",
+                    "data-original-src",
+                    "data-url",
+                    "file",
+                    "src",
+                )
                 if (url := _public_image_url(str(image.get(attr) or ""), page_url))
             ),
             "",
@@ -209,7 +219,9 @@ def extract_post_content(node: Tag | None, *, page_url: str) -> PostContent:
         for part in box.find_all(string=True):
             lines = str(part).splitlines(keepends=True)
             kept = [
-                line for line in lines if not _attachment_line(" ".join(line.split()), filenames, inside_attachment=True)
+                line
+                for line in lines
+                if not _attachment_line(" ".join(line.split()), filenames, inside_attachment=True)
             ]
             if kept != lines:
                 part.replace_with("".join(kept))
