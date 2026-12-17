@@ -718,7 +718,10 @@ onUnmounted(() => {
               </div>
               <p>
                 <strong>证据：</strong
-                ><HighlightText :text="item.original_content" :keyword="aspect.evidence_text" />
+                ><HighlightText
+                  :text="item.analysis_text ?? item.original_content"
+                  :keyword="aspect.evidence_text"
+                />
               </p>
               <small
                 >置信度 {{ Number(aspect.confidence).toFixed(2) }} · {{ aspect.intent }} ·

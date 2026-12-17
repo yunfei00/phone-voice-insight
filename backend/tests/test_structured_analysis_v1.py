@@ -21,6 +21,7 @@ from apps.analysis.models import (
     StructuredPoolMember,
     StructuredRunStatus,
 )
+from apps.analysis.services.evidence_text import EVIDENCE_SOURCE_VERSION, build_analysis_text
 from apps.analysis.services.model_pool import (
     _coordinator_claim,
     claim_item,
@@ -698,3 +699,156 @@ def test_reset_pool_statistics_keeps_history_and_excludes_inflight_runs(pool_bat
     assert historical[second.profile_id]["successful_attempts"] == 2
     assert AnalysisRun.objects.filter(pk=old.pk).exists()
     assert refresh_batch(batch.pk, "coordinator") == AnalysisBatchStatus.SUCCESS
+
+
+@pytest.mark.parametrize(
+    ("title", "content", "record_type", "expected"),
+    [
+        ("信号不稳定", "IMG_001.jpg", RecordType.THREAD, "IMG_001.jpg\n信号不稳定"),
+        ("信号不稳定", "", RecordType.THREAD, "信号不稳定"),
+        ("信号不稳定", "信号不稳定", RecordType.THREAD, "信号不稳定"),
+        ("父帖标题", "回复内容", RecordType.REPLY, "回复内容"),
+        ("父帖标题", "官方回复", RecordType.OFFICIAL_REPLY, "官方回复"),
+        ("父帖标题", "", RecordType.REPLY, ""),
+        ("标题", "  正文  ", RecordType.THREAD, "  正文  \n标题"),
+    ],
+)
+def test_canonical_evidence_text(title: str, content: str, record_type: str, expected: str) -> None:
+    assert build_analysis_text(title=title, content=content, record_type=record_type) == expected
+
+
+@pytest.mark.django_db
+def test_title_evidence_with_image_placeholder_uses_canonical_source(review):  # type: ignore[no-untyped-def]
+    review.record_type = RecordType.THREAD
+    review.title = "信号不稳定"
+    review.content = "IMG_001.jpg"
+    review.raw_data = {"has_image": True}
+    review.save()
+    provider = StructuredProvider([json.dumps(payload(review.title), ensure_ascii=False)])
+    run = analyze_content(review.pk, provider, max_retries=0)
+    assert run.status == StructuredRunStatus.SUCCEEDED
+    assert provider.calls == 1
+    assert run.evidence_source_version == EVIDENCE_SOURCE_VERSION
+    assert run.evidence_source_text == "IMG_001.jpg\n信号不稳定"
+    aspect = run.structured_analysis.aspects.get()
+    assert run.evidence_source_text[aspect.evidence_start : aspect.evidence_end] == aspect.evidence_text
+    assert aspect.evidence_start == len("IMG_001.jpg\n")
+    review.refresh_from_db()
+    assert review.content == "IMG_001.jpg"
+
+
+@pytest.mark.django_db
+def test_title_only_and_long_text_evidence(review):  # type: ignore[no-untyped-def]
+    review.record_type = RecordType.THREAD
+    review.title = "信号不稳定"
+    review.content = ""
+    review.save()
+    provider = StructuredProvider()
+    run = analyze_content(review.pk, provider)
+    assert run.status == StructuredRunStatus.SUCCEEDED
+    assert run.evidence_source_text == review.title
+    review.content = "正文" * 1500
+    review.save()
+    first = payload("正文")
+    first["aspects"] = []
+    provider = StructuredProvider(
+        [json.dumps(first, ensure_ascii=False), json.dumps(payload(review.title), ensure_ascii=False)]
+    )
+    run = analyze_content(review.pk, provider, force=True)
+    assert run.status == StructuredRunStatus.SUCCEEDED
+    assert provider.calls == 2
+    aspect = run.structured_analysis.aspects.get()
+    assert aspect.evidence_start == 3001
+    assert aspect.evidence_text == review.title
+    assert run.evidence_source_text[aspect.evidence_start : aspect.evidence_end] == aspect.evidence_text
+
+
+@pytest.mark.django_db
+def test_not_in_canonical_source_still_fails(review):  # type: ignore[no-untyped-def]
+    review.title = "信号不稳定"
+    review.content = "普通回复"
+    review.save()
+    provider = StructuredProvider([json.dumps(payload(review.title), ensure_ascii=False)])
+    run = analyze_content(review.pk, provider, max_retries=0)
+    assert run.status == StructuredRunStatus.FAILED
+    assert "offset mismatch" in run.error_message
+
+
+@pytest.mark.django_db
+def test_manual_title_evidence_uses_snapshot_through_approval(api_client, review):  # type: ignore[no-untyped-def]
+    review.record_type = RecordType.THREAD
+    review.title = "信号不稳定"
+    review.content = "IMG_001.jpg"
+    review.save()
+    source = "IMG_001.jpg\n信号不稳定"
+    url = "/api/v1/structured-batches/manual-disposition/"
+    queue_url = "/api/v1/structured-batches/manual-queue/"
+    response = api_client.post(url, {"content_id": review.pk, "status": "IN_REVIEW"}, format="json")
+    assert response.status_code == 200
+    assert api_client.get(queue_url).data["results"][0]["analysis_text"] == source
+    annotation = payload(source)
+    response = api_client.post(
+        url,
+        {"content_id": review.pk, "status": "SUBMITTED", "reason": "人工标注", "annotation": annotation},
+        format="json",
+    )
+    assert response.status_code == 200, response.data
+    review.title = "已更新标题"
+    review.save(update_fields=("title",))
+    assert api_client.get(queue_url).data["results"][0]["analysis_text"] == source
+    response = api_client.post(
+        url,
+        {"content_id": review.pk, "status": "APPROVED", "reason": "审核通过", "annotation": annotation},
+        format="json",
+    )
+    assert response.status_code == 200, response.data
+    run = AnalysisRun.objects.get(content=review, is_current=True)
+    assert run.provider == "manual"
+    assert run.evidence_source_text == source
+    assert run.evidence_source_version == EVIDENCE_SOURCE_VERSION
+
+
+@pytest.mark.django_db
+def test_legacy_analysis_preserves_body_coordinates_after_review_correction(api_client, review):  # type: ignore[no-untyped-def]
+    review.record_type = RecordType.THREAD
+    review.title = "导航定位异常"
+    review.save()
+    run = analyze_content(review.pk, StructuredProvider())
+    aspect = run.structured_analysis.aspects.get()
+    original_start = aspect.evidence_start
+    run.evidence_source_text = None
+    run.evidence_source_version = "content-v1"
+    run.save(update_fields=("evidence_source_text", "evidence_source_version"))
+    url = f"/api/v1/structured-analyses/{run.structured_analysis.id}/"
+    response = api_client.get(url)
+    assert response.data["analysis_text"] == review.content
+    corrected = payload(review.content)
+    title_aspect = payload(review.title)["aspects"][0]
+    title_aspect["evidence_start"] = len(review.content) + 1
+    title_aspect["evidence_end"] = title_aspect["evidence_start"] + len(review.title)
+    corrected["aspects"].append(title_aspect)
+    response = api_client.post(
+        url + "review/", {"corrected_result": corrected, "review_reason": "补充标题证据"}, format="json"
+    )
+    assert response.status_code == 200, response.data
+    assert response.data["analysis_text"] == review.content + "\n" + review.title
+    assert response.data["aspects"][0]["evidence_start"] == original_start
+    assert response.data["evidence_source_version"] == EVIDENCE_SOURCE_VERSION
+
+
+@pytest.mark.django_db
+def test_no_text_is_not_a_model_failure_or_retried(pool_batch, review):  # type: ignore[no-untyped-def]
+    batch, first, second = pool_batch
+    review.content = ""
+    review.save()
+    claim = claim_item(batch.pk, "coordinator", first.pk)
+    assert claim is not None
+    provider = StructuredProvider()
+    run = analyze_content(review.pk, provider, batch_id=batch.pk, pool_claim=claim)
+    assert provider.calls == 0
+    assert run.error_code == "SOURCE_NO_ANALYZABLE_TEXT"
+    finish_item(claim, first.pk, run)
+    assert batch.pool_items.get().status == "FAILED"
+    assert claim_item(batch.pk, "coordinator", second.pk) is None
+    rows = {row["model_id"]: row for row in member_status_rows()}
+    assert rows[first.profile_id]["failed_attempts"] == 0

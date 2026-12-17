@@ -122,3 +122,9 @@ def test_json_schema_declares_draft_2020_12() -> None:
     schema = json.loads(path.read_text(encoding="utf-8"))
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
     assert schema["additionalProperties"] is False
+
+
+def test_evidence_end_beyond_source_is_rejected() -> None:
+    data = valid_payload()
+    data["aspects"][0]["evidence_end"] = 100
+    assert not validate_structured_payload(data, "地下车库信号不稳定").valid

@@ -32,7 +32,10 @@ def validate_structured_payload(raw: Any, source_text: str) -> StructuredValidat
     errors: list[str] = []
     review_required = any(aspect.review_required for aspect in payload.aspects)
     for index, aspect in enumerate(payload.aspects):
-        if source_text[aspect.evidence_start : aspect.evidence_end] != aspect.evidence_text:
+        if (
+            aspect.evidence_end > len(source_text)
+            or source_text[aspect.evidence_start : aspect.evidence_end] != aspect.evidence_text
+        ):
             errors.append(f"aspects[{index}].evidence offset mismatch")
         if aspect.target_product and aspect.target_product not in payload.model_mentions:
             errors.append(f"aspects[{index}].target_product is not declared in model_mentions")

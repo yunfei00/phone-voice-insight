@@ -25,6 +25,8 @@ class StructuredAnalysisSerializer(serializers.ModelSerializer):
     review_history = AnalysisReviewRecordSerializer(many=True, read_only=True)
     original_title = serializers.CharField(source="content.title", read_only=True)
     original_content = serializers.CharField(source="content.content", read_only=True)
+    analysis_text = serializers.SerializerMethodField()
+    evidence_source_version = serializers.CharField(source="run.evidence_source_version", read_only=True)
     source_url = serializers.URLField(source="content.source_url", read_only=True)
     product_name = serializers.CharField(source="content.product.name", read_only=True)
     source_name = serializers.CharField(source="content.source.name", read_only=True)
@@ -34,6 +36,10 @@ class StructuredAnalysisSerializer(serializers.ModelSerializer):
     prompt_version = serializers.CharField(source="run.prompt_version", read_only=True)
     taxonomy_version = serializers.CharField(source="run.taxonomy_version", read_only=True)
     schema_version = serializers.CharField(source="run.schema_version", read_only=True)
+
+    def get_analysis_text(self, obj: StructuredAnalysis) -> str:
+        source = obj.run.evidence_source_text
+        return obj.content.content if source is None else source
 
     class Meta:
         model = StructuredAnalysis
@@ -52,7 +58,7 @@ class AnalysisRunSerializer(serializers.ModelSerializer):
 
     class Meta:
         model = AnalysisRun
-        fields = "__all__"
+        exclude = ("evidence_source_text",)
 
 
 class ReviewCorrectionSerializer(serializers.Serializer):

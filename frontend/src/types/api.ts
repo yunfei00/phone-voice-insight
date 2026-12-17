@@ -683,6 +683,8 @@ export interface StructuredAnalysisV1 {
   run: number
   original_title: string
   original_content: string
+  analysis_text?: string
+  evidence_source_version?: string
   source_url: string
   product_name: string
   source_name: string
