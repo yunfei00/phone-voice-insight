@@ -436,7 +436,9 @@ def analyze_content(
     last_response: AIProviderResponse | None = None
     try:
         if len(source_text) > 3000:
-            payload, latency, prompt_tokens, completion_tokens = _analyze_long_text(review, provider, source_text, images)
+            payload, latency, prompt_tokens, completion_tokens = _analyze_long_text(
+                review, provider, source_text, images
+            )
             run.attempt_count = 1
             _persist_success(run, payload, latency, prompt_tokens, completion_tokens, pool_claim=pool_claim)
             return run

@@ -61,9 +61,7 @@ def test_provider_image_request_format(monkeypatch: pytest.MonkeyPatch, native: 
             assert "images" not in user
     elif with_images:
         assert user["content"][0]["type"] == "text"
-        assert user["content"][1] == {
-            "type": "image_url", "image_url": {"url": "data:image/png;base64,aW1hZ2U="}
-        }
+        assert user["content"][1] == {"type": "image_url", "image_url": {"url": "data:image/png;base64,aW1hZ2U="}}
     else:
         assert isinstance(user["content"], str)
 

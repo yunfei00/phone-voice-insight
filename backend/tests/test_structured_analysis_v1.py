@@ -883,9 +883,7 @@ class VisionProvider(StructuredProvider):
 @pytest.fixture
 def vision_image_loader(monkeypatch):  # type: ignore[no-untyped-def]
     image = VisionImage(mime_type="image/png", data_base64="aW1hZ2U=")
-    monkeypatch.setattr(
-        "apps.analysis.services.structured_engine.load_vision_images", lambda data: ([image], "")
-    )
+    monkeypatch.setattr("apps.analysis.services.structured_engine.load_vision_images", lambda data: ([image], ""))
     return image
 
 

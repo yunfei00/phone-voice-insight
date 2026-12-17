@@ -41,8 +41,7 @@ def has_image(raw_data: object) -> bool:
 
 def _allowed_host(host: str) -> bool:
     return any(
-        "." in suffix and (host == suffix or host.endswith("." + suffix))
-        for suffix in settings.AI_VISION_IMAGE_HOSTS
+        "." in suffix and (host == suffix or host.endswith("." + suffix)) for suffix in settings.AI_VISION_IMAGE_HOSTS
     )
 
 
