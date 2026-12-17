@@ -30,6 +30,7 @@ class AssistantModelProfileSerializer(serializers.ModelSerializer):
             "service_id",
             "service_active",
             "automatic_name",
+            "supports_vision",
             "ollama_keep_alive",
             "ollama_num_ctx",
             "effective_ollama_keep_alive",

@@ -700,6 +700,12 @@ onUnmounted(() => {
           </template>
           <p class="original">{{ item.original_content }}</p>
           <p class="summary">AI 摘要：{{ item.summary || '—' }}</p>
+          <template v-if="item.analysis_mode === 'VISION'">
+            <el-tag type="warning">视觉 {{ item.vision_image_count || 0 }} 张</el-tag>
+            <el-tag v-if="item.review_required" type="warning">待审核</el-tag>
+            <el-tag v-if="item.vision_reason === 'PARTIAL_IMAGES'">部分图片</el-tag>
+          </template>
+          <el-tag v-if="item.analysis_mode === 'TEXT_FALLBACK'">有图仅文本</el-tag>
           <div class="opinions">
             <div v-for="aspect in item.aspects" :key="aspect.id" class="opinion">
               <div>
@@ -728,7 +734,11 @@ onUnmounted(() => {
                 {{ aspect.issue_type }}</small
               >
             </div>
-            <el-empty v-if="!item.aspects.length" :image-size="48" description="无相关观点" />
+            <el-empty
+              v-if="!item.aspects.length"
+              :image-size="48"
+              :description="item.analysis_mode === 'VISION' ? '见图片摘要' : '无相关观点'"
+            />
           </div>
           <footer>
             <span

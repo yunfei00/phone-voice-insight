@@ -24,6 +24,7 @@ class AIProviderSettings:
     max_output_tokens: int = 1500
     ollama_keep_alive: str = "10m"
     ollama_num_ctx: int = 0
+    supports_vision: bool = False
 
 
 def _system_provider_settings() -> AIProviderSettings:
@@ -66,6 +67,7 @@ def get_ai_provider(configuration: AIProviderSettings | None = None) -> AIProvid
                 thinking_mode=thinking_mode,
                 keep_alive=config.ollama_keep_alive,
                 num_ctx=config.ollama_num_ctx,
+                supports_vision=config.supports_vision,
             )
         missing = [
             name
@@ -86,6 +88,7 @@ def get_ai_provider(configuration: AIProviderSettings | None = None) -> AIProvid
             temperature=config.temperature,
             max_output_tokens=config.max_output_tokens,
             thinking_mode=thinking_mode,
+            supports_vision=config.supports_vision,
         )
     raise AIProviderError("AI_PROVIDER_UNSUPPORTED", "Configured AI provider is not supported")
 

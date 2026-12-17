@@ -65,6 +65,7 @@ class AssistantModelProfile(TimeStampedModel):
         AIModelService, on_delete=models.SET_NULL, null=True, blank=True, related_name="profiles"
     )
     automatic_name = models.BooleanField(default=False)
+    supports_vision = models.BooleanField(default=False)
     ollama_keep_alive = models.CharField(max_length=10, choices=OLLAMA_KEEP_ALIVE_CHOICES, blank=True, default="")
     ollama_num_ctx = models.PositiveIntegerField(
         null=True, blank=True, default=None, validators=(MaxValueValidator(262144),)

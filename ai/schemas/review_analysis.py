@@ -1,6 +1,7 @@
 """结构化分析和聚类的数据契约。"""
 
 from enum import StrEnum
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -43,7 +44,14 @@ class ContentType(StrEnum):
     OTHER = "OTHER"
 
 
+class VisionImage(StrictSchema):
+    mime_type: Literal["image/jpeg", "image/png", "image/webp"]
+    data_base64: str = Field(min_length=1, repr=False)
+
+
 class ReviewAnalysisInput(StrictSchema):
+    # Runtime-only image input, never serialized into the textual JSON prompt.
+    images: list[VisionImage] = Field(default_factory=list, exclude=True, repr=False)
     review_id: str
     product_model: str
     content: str = Field(min_length=1)

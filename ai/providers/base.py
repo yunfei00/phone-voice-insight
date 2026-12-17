@@ -50,6 +50,7 @@ class AIConnectivityResponse:
 class AIProvider(ABC):
     provider_name: str
     model: str
+    supports_vision: bool = False
 
     @abstractmethod
     def analyze_review(

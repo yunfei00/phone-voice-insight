@@ -391,6 +391,13 @@ onMounted(load)
       <el-table :data="visibleModels" max-height="380" empty-text="暂无模型，保存服务后可批量添加">
         <el-table-column prop="name" label="显示名称" min-width="150" />
         <el-table-column prop="model" label="实际模型" min-width="130" />
+        <el-table-column label="能力" width="85">
+          <template #default="{ row }">
+            <el-tag :type="row.supports_vision ? 'success' : 'info'">
+              {{ row.supports_vision ? '视觉' : '文本' }}
+            </el-tag>
+          </template>
+        </el-table-column>
         <el-table-column label="状态" width="90"
           ><template #default="{ row }">{{
             row.is_active ? '启用' : '停用'

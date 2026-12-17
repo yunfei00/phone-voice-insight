@@ -173,6 +173,10 @@ AI_CONCURRENCY = min(max(int(env("AI_CONCURRENCY", "2")), 1), 2)
 AI_TEMPERATURE = float(env("AI_TEMPERATURE", "0"))
 AI_MAX_OUTPUT_TOKENS = int(env("AI_MAX_OUTPUT_TOKENS", "1500"))
 AI_ALLOW_FAKE_PROVIDER = env_bool("AI_ALLOW_FAKE_PROVIDER", False)
+# Public image CDN suffixes permitted for one-time structured vision input.
+AI_VISION_IMAGE_HOSTS = [
+    host.strip().lower() for host in env("AI_VISION_IMAGE_HOSTS", "honor.com,hihonor.com").split(",") if host.strip()
+]
 HONOR_SHARED_COLLECTION_AUTHORIZED = env_bool("HONOR_SHARED_COLLECTION_AUTHORIZED", False)
 AI_CREDENTIAL_ENCRYPTION_KEY = env("AI_CREDENTIAL_ENCRYPTION_KEY") or SECRET_KEY
 AI_AUTOMATION_ENABLED = env_bool("AI_AUTOMATION_ENABLED", True)

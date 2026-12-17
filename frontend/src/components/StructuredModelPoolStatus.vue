@@ -109,7 +109,14 @@ onUnmounted(() => {
       :closable="false"
     />
     <el-table :data="models">
-      <el-table-column prop="name" label="模型配置" min-width="120" />
+      <el-table-column prop="name" label="模型配置" min-width="120">
+        <template #default="{ row }">
+          {{ row.name }}
+          <el-tag size="small" :type="row.supports_vision ? 'success' : 'info'">
+            {{ row.supports_vision ? '视觉' : '文本' }}
+          </el-tag>
+        </template>
+      </el-table-column>
       <el-table-column prop="model" label="模型名称" min-width="140" show-overflow-tooltip />
       <el-table-column label="状态" min-width="140">
         <template #default="{ row }">
@@ -129,9 +136,12 @@ onUnmounted(() => {
       <el-table-column label="执行 / 并发" width="120">
         <template #default="{ row }">{{ row.running }} / {{ row.concurrency }}</template>
       </el-table-column>
-      <el-table-column label="成功处理（条）" width="120" sortable prop="processed_count">
+      <el-table-column label="成功处理（条）" width="155" sortable prop="processed_count">
         <template #default="{ row }">
           <strong>{{ row.processed_count?.toLocaleString() ?? '—' }}</strong>
+          <div class="vision-counts">
+            视觉 {{ row.vision_processed_count ?? 0 }} · 降级 {{ row.text_fallback_count ?? 0 }}
+          </div>
         </template>
       </el-table-column>
       <el-table-column label="分析失败（次）" width="100" sortable prop="failed_attempts">

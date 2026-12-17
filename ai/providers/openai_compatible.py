@@ -43,6 +43,7 @@ class OpenAICompatibleProvider(AIProvider):
         temperature: float,
         max_output_tokens: int,
         thinking_mode: str = "",
+        supports_vision: bool = False,
     ) -> None:
         self.base_url = base_url.rstrip("/")
         self.api_key = api_key
@@ -51,6 +52,7 @@ class OpenAICompatibleProvider(AIProvider):
         self.temperature = temperature
         self.max_output_tokens = max_output_tokens
         self.thinking_mode = thinking_mode
+        self.supports_vision = supports_vision
 
     def analyze_review(
         self,
@@ -59,6 +61,8 @@ class OpenAICompatibleProvider(AIProvider):
         prompt: str,
         validation_feedback: str = "",
     ) -> AIProviderResponse:
+        if request.images and not self.supports_vision:
+            raise AIProviderError("AI_VISION_NOT_SUPPORTED", "Model is not configured for images")
         user_payload = request.model_dump_json(exclude_none=True)
         if validation_feedback:
             user_payload = (
@@ -67,7 +71,7 @@ class OpenAICompatibleProvider(AIProvider):
         payload, latency_ms, request_id = self._chat_completion(
             messages=[
                 {"role": "system", "content": prompt},
-                {"role": "user", "content": user_payload},
+                self._user_message(user_payload, request),
             ],
             max_tokens=self.max_output_tokens,
             temperature=self.temperature,
@@ -104,6 +108,19 @@ class OpenAICompatibleProvider(AIProvider):
             total_tokens=_optional_int(usage.get("total_tokens")),
             request_id=request_id,
         )
+
+    def _user_message(self, text: str, request: ReviewAnalysisInput) -> dict[str, Any]:
+        if not request.images:
+            return {"role": "user", "content": text}
+        parts: list[dict[str, Any]] = [{"type": "text", "text": text}]
+        parts.extend(
+            {
+                "type": "image_url",
+                "image_url": {"url": f"data:{image.mime_type};base64,{image.data_base64}"},
+            }
+            for image in request.images
+        )
+        return {"role": "user", "content": parts}
 
     def check_connectivity(self) -> AIConnectivityResponse:
         payload, latency_ms, request_id = self._chat_completion(
@@ -143,7 +160,7 @@ class OpenAICompatibleProvider(AIProvider):
     def _chat_completion(
         self,
         *,
-        messages: list[dict[str, str]],
+        messages: list[dict[str, Any]],
         max_tokens: int,
         temperature: float,
     ) -> tuple[dict[str, Any], int, str]:
