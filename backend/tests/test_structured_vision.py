@@ -138,3 +138,23 @@ def test_load_image_limits_and_partial_coverage(monkeypatch: pytest.MonkeyPatch)
     assert reason == "PARTIAL_IMAGES"
     assert base64.b64decode(images[0].data_base64) == png
     assert vision_input.attachment_urls({"image_attachments": data["image_attachments"]}) == []
+
+
+@override_settings(
+    AI_VISION_IMAGE_HOSTS=["example.com"],
+    SSRF_ALLOWED_HOSTS=["cdn.example.com"],
+    SSRF_ALLOWED_PRIVATE_IPS=["172.31.0.12", "127.0.0.1", "169.254.169.254"],
+)
+def test_image_dns_exact_private_exception(monkeypatch: pytest.MonkeyPatch) -> None:
+    addresses = [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("172.31.0.12", 443))]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_args, **_kwargs: addresses)
+    assert vision_input._public_ips("cdn.example.com") == ["172.31.0.12"]
+    with pytest.raises(ValueError):
+        vision_input._public_ips("other.example.com")
+    with override_settings(AI_VISION_IMAGE_HOSTS=["other.com"]), pytest.raises(ValueError):
+        vision_input._public_ips("cdn.example.com")
+    for blocked in ("172.31.0.13", "127.0.0.1", "169.254.169.254"):
+        addresses.append((socket.AF_INET, socket.SOCK_STREAM, 6, "", (blocked, 443)))
+        with pytest.raises(ValueError):
+            vision_input._public_ips("cdn.example.com")
+        addresses.pop()

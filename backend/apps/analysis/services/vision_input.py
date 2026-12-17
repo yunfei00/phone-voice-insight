@@ -65,15 +65,29 @@ def _validated_url(url: str) -> tuple[str, str]:
     return host, parsed.path
 
 
+_PRIVATE_RANGES = tuple(
+    ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
+)
+
+
+def _private_node(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    return any(ip.version == network.version and ip in network for network in _PRIVATE_RANGES)
+
+
 def _public_ips(host: str) -> list[str]:
     addresses = list(
         dict.fromkeys(str(result[4][0]) for result in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM))
     )
-    if not addresses or any(
-        not (ip := ipaddress.ip_address(address)).is_global or ip.is_multicast or ip.is_reserved
-        for address in addresses
-    ):
-        raise ValueError("Non-public image address")
+    if not addresses:
+        raise ValueError("Missing image address")
+    hosts = {name.lower().rstrip(".") for name in settings.SSRF_ALLOWED_HOSTS}
+    pins = set(settings.SSRF_ALLOWED_PRIVATE_IPS)
+    for address in addresses:
+        ip = ipaddress.ip_address(address)
+        if ip.is_global and not ip.is_multicast and not ip.is_reserved:
+            continue
+        if not (_allowed_host(host) and host in hosts and str(ip) in pins and _private_node(ip)):
+            raise ValueError("Non-public image address")
     return addresses
 
 
@@ -98,7 +112,7 @@ def _download_image(url: str, *, deadline: float, byte_limit: int) -> tuple[byte
     timeout = min(5.0, deadline - time.monotonic())
     if timeout <= 0:
         raise TimeoutError("Image fetch deadline exceeded")
-    # Pin the actual TCP connection to a checked, public IP; verify TLS/SNI
+    # Pin the actual TCP connection to a checked IP; verify TLS/SNI
     # against the original allowlisted hostname. No redirects, proxies or cookies.
     context = ssl.create_default_context()
     conn = http.client.HTTPSConnection(host, timeout=timeout, context=context)
