@@ -104,12 +104,17 @@ def _image_link(node: Tag, page_url: str) -> str:
     return url if url and _IMAGE_PATH.search(urlsplit(url).path) else ""
 
 
+def _class_names(node: Tag) -> set[str]:
+    classes = node.get("class")
+    if isinstance(classes, list):
+        return set(classes)
+    return set(classes.split()) if isinstance(classes, str) else set()
+
+
 def _is_decorative_image(node: Tag) -> bool:
-    classes = node.get("class", [])
-    class_names = classes if isinstance(classes, list) else str(classes).split()
     source = str(node.get("src") or "").lower()
     return bool(
-        set(class_names) & {"avatar", "emoji", "smilie", "smiley", "emoticon", "icon"}
+        _class_names(node) & {"avatar", "emoji", "smilie", "smiley", "emoticon", "icon"}
         or "/smiley/" in source
         or "/smilies/" in source
         or "/emoji/" in source
@@ -196,7 +201,7 @@ def extract_post_content(node: Tag | None, *, page_url: str) -> PostContent:
     if str(node.get("id", "")).startswith("postmessage_"):
         attachment_classes = {selector.strip().removeprefix(".") for selector in _ATTACHMENT_BOX.split(",")}
         for sibling in node.find_next_siblings():
-            if not isinstance(sibling, Tag) or not attachment_classes.intersection(sibling.get("class", [])):
+            if not isinstance(sibling, Tag) or not attachment_classes.intersection(_class_names(sibling)):
                 break
             extra = BeautifulSoup(str(sibling), "html.parser").find()
             if isinstance(extra, Tag):
