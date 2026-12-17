@@ -798,6 +798,10 @@ def test_manual_title_evidence_uses_snapshot_through_approval(api_client, review
     review.title = "已更新标题"
     review.save(update_fields=("title",))
     assert api_client.get(queue_url).data["results"][0]["analysis_text"] == source
+    reviewer = get_user_model().objects.get(username="test-admin")
+    reviewer.is_staff = True
+    reviewer.save(update_fields=("is_staff",))
+    api_client.force_authenticate(user=reviewer)
     response = api_client.post(
         url,
         {"content_id": review.pk, "status": "APPROVED", "reason": "审核通过", "annotation": annotation},
