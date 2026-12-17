@@ -315,9 +315,7 @@ def _create_run(
     batch_id: int | None,
     pool_claim: tuple[int, str] | None = None,
 ) -> tuple[AnalysisRun, bool]:
-    input_hash, configuration_hash = _identity(
-        review, source_text, provider, analysis_mode, vision_reason, images
-    )
+    input_hash, configuration_hash = _identity(review, source_text, provider, analysis_mode, vision_reason, images)
     with transaction.atomic():
         ReviewRecord.objects.select_for_update().get(pk=review.pk)
         item = _owned_item(pool_claim) if pool_claim else None
