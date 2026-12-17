@@ -731,6 +731,7 @@ def test_title_evidence_with_image_placeholder_uses_canonical_source(review):  #
     assert run.evidence_source_version == EVIDENCE_SOURCE_VERSION
     assert run.evidence_source_text == "IMG_001.jpg\n信号不稳定"
     aspect = run.structured_analysis.aspects.get()
+    assert run.evidence_source_text is not None
     assert run.evidence_source_text[aspect.evidence_start : aspect.evidence_end] == aspect.evidence_text
     assert aspect.evidence_start == len("IMG_001.jpg\n")
     review.refresh_from_db()
@@ -760,6 +761,7 @@ def test_title_only_and_long_text_evidence(review):  # type: ignore[no-untyped-d
     aspect = run.structured_analysis.aspects.get()
     assert aspect.evidence_start == 3001
     assert aspect.evidence_text == review.title
+    assert run.evidence_source_text is not None
     assert run.evidence_source_text[aspect.evidence_start : aspect.evidence_end] == aspect.evidence_text
 
 
