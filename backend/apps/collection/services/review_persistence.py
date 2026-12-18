@@ -231,6 +231,9 @@ def persist_review(source_target: SourceTarget, review: NormalizedReview) -> Per
                     created = False
                     same_owner = instance.source_target_id == source_target.id
                     merged_raw_data = {**instance.raw_data, **raw_data} if same_owner else instance.raw_data
+                    if same_owner and review.published_at is not None:
+                        # A later successful fetch supersedes the earlier missing-time diagnosis.
+                        merged_raw_data.pop("published_at_parse_reason", None)
                     mutable = {
                         "source_url": instance.source_url or review.source_url or source_target.target_url,
                         "raw_data": merged_raw_data,
