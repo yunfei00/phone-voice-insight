@@ -885,7 +885,12 @@ export const getDashboardIssues = async (
     page_size?: number
   } = {},
 ): Promise<PaginatedResponse<DashboardIssue> & { feedback_total?: number }> =>
-  (await apiClient.get<PaginatedResponse<DashboardIssue> & { feedback_total?: number }>('/dashboard/issues/', { params })).data
+  (
+    await apiClient.get<PaginatedResponse<DashboardIssue> & { feedback_total?: number }>(
+      '/dashboard/issues/',
+      { params },
+    )
+  ).data
 
 export const getDashboardIssue = async (
   id: string,
@@ -1261,7 +1266,9 @@ export interface HistoricalReclassificationStatus {
   active_batch_id: number | null
   latest_batch: StructuredBatch | null
 }
-export async function getHistoricalReclassificationStatus(): Promise<HistoricalReclassificationStatus> {
+export async function getHistoricalReclassificationStatus(): Promise<
+  HistoricalReclassificationStatus
+> {
   return (
     await apiClient.get<HistoricalReclassificationStatus>(
       '/structured-batches/reclassification-status/',
