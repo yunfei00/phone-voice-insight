@@ -284,8 +284,8 @@ def test_comparison_returns_selected_child_topics_and_all_issue_rows(
     response = api_client.get(
         "/api/v1/dashboard/comparison/",
         {
-            "left_product_id": product.id,
-            "right_product_id": second_product.id,
+            "left_product_id": str(product.id),
+            "right_product_id": str(second_product.id),
             "category": "NET",
             "topics": "NET.CELLULAR,NET.CALL",
         },
@@ -314,8 +314,8 @@ def test_comparison_rejects_topic_outside_selected_category(
     response = api_client.get(
         "/api/v1/dashboard/comparison/",
         {
-            "left_product_id": product.id,
-            "right_product_id": second_product.id,
+            "left_product_id": str(product.id),
+            "right_product_id": str(second_product.id),
             "category": "NET",
             "topics": "BAT.BATTERY_LIFE",
         },
