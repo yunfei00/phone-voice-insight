@@ -61,10 +61,14 @@ def _thread_has_missing_published_at(source_target: SourceTarget, thread_id: str
     if missing_reviews.exists():
         return True
 
-    return PendingHonorReview.objects.filter(
-        source_id=source_target.source_id,
-        payload__raw_data__published_at_parse_reason="source_time_missing",
-    ).filter(Q(external_id=thread_external_id) | Q(payload__raw_data__thread_id=thread_id)).exists()
+    return (
+        PendingHonorReview.objects.filter(
+            source_id=source_target.source_id,
+            payload__raw_data__published_at_parse_reason="source_time_missing",
+        )
+        .filter(Q(external_id=thread_external_id) | Q(payload__raw_data__thread_id=thread_id))
+        .exists()
+    )
 
 
 @dataclass(frozen=True)
