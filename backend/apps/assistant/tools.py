@@ -419,6 +419,113 @@ def tool_specs() -> list[dict[str, Any]]:
     ]
 
 
+def _product_chart_metric(row: Any, metric: str) -> int:
+    if not isinstance(row, dict):
+        return 0
+    overview = row.get("overview")
+    if not isinstance(overview, dict):
+        return 0
+    return int(overview.get(metric) or 0)
+
+
+def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
+    """Build a versioned chart contract from trusted business-tool results."""
+    meta: dict[str, Any] = {}
+    if isinstance(result.get("meta"), dict):
+        meta = result["meta"]
+    chart: dict[str, Any] | None = None
+
+    if name in {"get_feedback_trends", "get_issue_trends"}:
+        rows = result.get("trends")
+        if isinstance(rows, list) and rows:
+            chart = {
+                "chart_id": "feedback-trends",
+                "chart_type": "line",
+                "title": "用户反馈趋势",
+                "description": "按日统计有效反馈与明确问题",
+                "x_axis": {
+                    "type": "category",
+                    "name": "日期",
+                    "data": [str(row["date"]) for row in rows],
+                },
+                "y_axis": {"type": "value", "name": "反馈数量"},
+                "series": [
+                    {
+                        "name": "有效反馈",
+                        "type": "line",
+                        "data": [int(row.get("valid_feedback") or 0) for row in rows],
+                    },
+                    {
+                        "name": "明确问题",
+                        "type": "line",
+                        "data": [int(row.get("explicit_issues") or 0) for row in rows],
+                    },
+                ],
+            }
+    elif name == "get_issue_statistics":
+        rows = result.get("categories")
+        data = [
+            {
+                "name": str(row.get("name") or row.get("code") or "未分类"),
+                "value": int(row.get("feedback_count") or 0),
+            }
+            for row in rows or []
+            if int(row.get("feedback_count") or 0) > 0
+        ]
+        if data:
+            chart = {
+                "chart_id": "issue-category-distribution",
+                "chart_type": "donut",
+                "title": "问题分类分布",
+                "description": "各一级分类明确问题反馈量",
+                "series": [{"name": "问题反馈", "type": "pie", "data": data}],
+            }
+    elif name == "compare_products":
+        rows = result.get("products")
+        if isinstance(rows, list) and rows:
+            chart = {
+                "chart_id": "product-feedback-comparison",
+                "chart_type": "bar",
+                "title": "产品反馈对比",
+                "description": "比较有效反馈与明确问题数量",
+                "x_axis": {
+                    "type": "category",
+                    "name": "产品",
+                    "data": [str(row.get("product_name") or "") for row in rows],
+                },
+                "y_axis": {"type": "value", "name": "反馈数量"},
+                "series": [
+                    {
+                        "name": "有效反馈",
+                        "type": "bar",
+                        "data": [_product_chart_metric(row, "valid_feedback") for row in rows],
+                    },
+                    {
+                        "name": "明确问题",
+                        "type": "bar",
+                        "data": [_product_chart_metric(row, "explicit_issue_feedback") for row in rows],
+                    },
+                ],
+            }
+
+    if chart is None:
+        return None
+
+    chart.update(
+        {
+            "type": "chart",
+            "version": 1,
+            "meta": {
+                "start_date": str(meta["start_date"]) if meta.get("start_date") else None,
+                "end_date": str(meta["end_date"]) if meta.get("end_date") else None,
+                "sample_size": meta.get("sample_size"),
+                "scope_note": meta.get("scope_note"),
+            },
+        }
+    )
+    return chart
+
+
 def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     model = TOOL_MODELS.get(name)
     handler = TOOL_HANDLERS.get(name)
@@ -441,4 +548,7 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     result = LANGCHAIN_TOOLS[name].invoke(arguments)
     result.setdefault("status", "ok")
     result.setdefault("meta", {})["tool_elapsed_ms"] = round((time.perf_counter() - started) * 1000)
+    chart = _chart_spec(name, result)
+    if chart:
+        result["chart"] = chart
     return ToolOutput.model_validate(result).model_dump()

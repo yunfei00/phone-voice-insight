@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import AssistantChart, { type ChartSpec } from '@/components/assistant/AssistantChart.vue'
 
 const props = defineProps<{ result: Record<string, unknown> }>()
 
 type Row = Record<string, unknown>
 
+const chart = computed(() => props.result.chart as ChartSpec | undefined)
 const overview = computed<Row | null>(() => {
   const value = props.result.overview
   return value && typeof value === 'object' ? (value as Row) : null
@@ -19,8 +21,14 @@ const meta = computed<Row>(() =>
   props.result.meta && typeof props.result.meta === 'object' ? (props.result.meta as Row) : {},
 )
 
-const hasResult = computed(
-  () => overview.value || products.value.length || posts.value.length || meta.value.scope_note,
+const hasResult = computed(() =>
+  [
+    chart.value,
+    overview.value,
+    products.value.length,
+    posts.value.length,
+    meta.value.scope_note,
+  ].some(Boolean),
 )
 const dateRange = computed(() =>
   meta.value.start_date && meta.value.end_date
@@ -36,6 +44,7 @@ function productMetric(row: Row, name: string): unknown {
 
 <template>
   <section v-if="hasResult" class="tool-result">
+    <AssistantChart v-if="chart" :spec="chart" />
     <div v-if="overview" class="metric-grid">
       <div>
         <span>原始反馈</span><strong>{{ overview.raw_feedback ?? 0 }}</strong>
@@ -68,9 +77,11 @@ function productMetric(row: Row, name: string): unknown {
       已检索 {{ posts.length }} 个真实帖子
       <span v-if="meta.vector_status"> · 向量检索：{{ meta.vector_status }}</span>
     </div>
-    <p v-if="dateRange" class="scope">{{ dateRange }}</p>
-    <p v-if="meta.sample_size !== undefined" class="scope">样本量：{{ meta.sample_size }}</p>
-    <p v-if="meta.scope_note" class="scope">统计口径：{{ meta.scope_note }}</p>
+    <p v-if="dateRange && !chart" class="scope">{{ dateRange }}</p>
+    <p v-if="meta.sample_size !== undefined && !chart" class="scope">
+      样本量：{{ meta.sample_size }}
+    </p>
+    <p v-if="meta.scope_note && !chart" class="scope">统计口径：{{ meta.scope_note }}</p>
   </section>
 </template>
 
