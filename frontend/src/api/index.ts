@@ -1207,21 +1207,31 @@ export interface CommunicationDashboardData {
   categories: Array<{ topic_code: string; count: number }>
   trend: Array<{ day: string; count: number }>
   products: Array<{ analysis__content__product__name: string; count: number }>
-  evidence: Array<{
-    analysis__content_id: number
-    analysis__content__product__name: string
-    analysis__content__source_url: string
-    topic_code: string
-    severity: string
-    evidence_text: string
-    sentiment: string
-  }>
+  evidence: {
+    count: number
+    page: number
+    page_size: number
+    total_pages: number
+    next: number | null
+    previous: number | null
+    results: Array<{
+      analysis__content_id: number
+      analysis__content__product__name: string
+      analysis__content__source_url: string
+      topic_code: string
+      severity: string
+      evidence_text: string
+      sentiment: string
+    }>
+  }
 }
 export const getCommunicationDashboard = async (
   productId?: number,
   topic?: string,
   startDate?: string,
   endDate?: string,
+  page = 1,
+  pageSize = 20,
 ): Promise<CommunicationDashboardData> =>
   (
     await apiClient.get<CommunicationDashboardData>('/structured-analyses/communication/', {
@@ -1230,6 +1240,8 @@ export const getCommunicationDashboard = async (
         ...(topic ? { topic } : {}),
         ...(startDate ? { start_date: startDate } : {}),
         ...(endDate ? { end_date: endDate } : {}),
+        page,
+        page_size: pageSize,
       },
       timeout: 60_000,
     })
