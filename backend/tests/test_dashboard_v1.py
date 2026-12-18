@@ -377,10 +377,13 @@ def test_issue_detail_preserves_search_by_default_and_can_expand_to_all_evidence
     other_analysis.aspects.update(evidence_text="普通网络体验", phenomenon="普通网络体验")
 
     search = "信号不稳定"
-    listing = api_client.get(
-        "/api/v1/dashboard/issues/",
-        {"product_id": product.id, "category": "NET", "severity": "HIGH", "search": search},
-    )
+    listing_params: dict[str, str | int] = {
+        "product_id": product.id,
+        "category": "NET",
+        "severity": "HIGH",
+        "search": search,
+    }
+    listing = api_client.get("/api/v1/dashboard/issues/", listing_params)
     assert listing.status_code == 200
     assert listing.data["count"] == 1
     issue_id = listing.data["results"][0]["id"]
