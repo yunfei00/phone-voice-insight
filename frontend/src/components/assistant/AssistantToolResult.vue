@@ -1,10 +1,15 @@
 <script setup lang="ts">
 import { computed } from 'vue'
+import AssistantChart from '@/components/assistant/AssistantChart.vue'
 
 const props = defineProps<{ result: Record<string, unknown> }>()
 
 type Row = Record<string, unknown>
 
+const chart = computed(() => {
+  const value = props.result.chart
+  return value && typeof value === 'object' ? (value as never) : null
+})
 const overview = computed<Row | null>(() => {
   const value = props.result.overview
   return value && typeof value === 'object' ? (value as Row) : null
@@ -20,7 +25,7 @@ const meta = computed<Row>(() =>
 )
 
 const hasResult = computed(
-  () => overview.value || products.value.length || posts.value.length || meta.value.scope_note,
+  () => chart.value || overview.value || products.value.length || posts.value.length || meta.value.scope_note,
 )
 const dateRange = computed(() =>
   meta.value.start_date && meta.value.end_date
