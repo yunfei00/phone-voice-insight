@@ -7,7 +7,7 @@ type ChartSeries = {
   type?: string
   data: Array<number | { name: string; value: number }>
 }
-type ChartSpec = {
+export type ChartSpec = {
   type: 'chart'
   version: number
   chart_id: string
