@@ -175,7 +175,7 @@ class KnownBoundaryHonorCollector(FixtureHonorCollector):
                         "thread_url": f"https://club.honor.com/cn/thread-{thread_id}-1-1.html",
                         "title": "荣耀Power2 已知帖子",
                         "topic_tags": ["#荣耀Power2#"],
-                        "reply_count": "0",
+                        "reply_count": "10",
                     },
                 )
                 for thread_id in range(1, 26)
@@ -264,7 +264,7 @@ def test_incremental_retries_known_thread_when_published_time_is_missing(
         task_type=CollectionTaskType.INCREMENTAL,
         status=CollectionStatus.SUCCESS,
         finished_at=now,
-        last_checkpoint={"reply_count_snapshot": {str(value): 0 for value in range(1, 26)}},
+        last_checkpoint={"reply_count_snapshot": {str(value): 10 for value in range(1, 26)}},
     )
     assert previous.status == CollectionStatus.SUCCESS
     ReviewRecord.objects.bulk_create(
