@@ -428,3 +428,44 @@ def test_dashboard_visibility_is_independent_and_enforced(api_client, dashboard_
         == 200
     )
     assert client.get("/api/v1/dashboard/overview/").data["raw_feedback"] == 4
+
+
+
+@pytest.mark.django_db
+def test_communication_evidence_is_paginated(api_client, dashboard_data, product, source, source_target):  # type: ignore[no-untyped-def]
+    for index in range(23):
+        create_issue(
+            product=product,
+            source=source,
+            target=source_target,
+            external_id=f"communication-page-{index}",
+        )
+
+    first = api_client.get("/api/v1/structured-analyses/communication/", {"page": 1, "page_size": 10})
+    second = api_client.get("/api/v1/structured-analyses/communication/", {"page": 2, "page_size": 10})
+    last = api_client.get("/api/v1/structured-analyses/communication/", {"page": 3, "page_size": 10})
+
+    assert first.status_code == second.status_code == last.status_code == 200
+    assert first.data["evidence"]["count"] == 24
+    assert first.data["evidence"]["total_pages"] == 3
+    assert first.data["evidence"]["next"] == 2
+    assert first.data["evidence"]["previous"] is None
+    assert len(first.data["evidence"]["results"]) == 10
+    assert len(second.data["evidence"]["results"]) == 10
+    assert len(last.data["evidence"]["results"]) == 4
+    first_ids = {item["analysis__content_id"] for item in first.data["evidence"]["results"]}
+    second_ids = {item["analysis__content_id"] for item in second.data["evidence"]["results"]}
+    last_ids = {item["analysis__content_id"] for item in last.data["evidence"]["results"]}
+    assert first_ids.isdisjoint(second_ids)
+    assert first_ids.isdisjoint(last_ids)
+    assert second_ids.isdisjoint(last_ids)
+    assert second.data["evidence"]["previous"] == 1
+    assert last.data["evidence"]["next"] is None
+
+
+@pytest.mark.django_db
+def test_communication_evidence_rejects_invalid_pagination(api_client):  # type: ignore[no-untyped-def]
+    for params in ({"page": 0}, {"page_size": 0}, {"page": "invalid"}):
+        response = api_client.get("/api/v1/structured-analyses/communication/", params)
+        assert response.status_code == 400
+        assert response.data["error_code"] == "INVALID_PAGINATION"
