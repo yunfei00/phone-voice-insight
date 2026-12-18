@@ -419,7 +419,6 @@ def tool_specs() -> list[dict[str, Any]]:
     ]
 
 
-
 def _product_chart_metric(row: Any, metric: str) -> int:
     if not isinstance(row, dict):
         return 0
@@ -427,6 +426,7 @@ def _product_chart_metric(row: Any, metric: str) -> int:
     if not isinstance(overview, dict):
         return 0
     return int(overview.get(metric) or 0)
+
 
 def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
     """Build a versioned chart contract from trusted business-tool results."""
