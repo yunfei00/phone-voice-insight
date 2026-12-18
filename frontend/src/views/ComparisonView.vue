@@ -64,10 +64,20 @@ const topicOptions = computed(() =>
     )
     .filter((topic) => !selectedCategory.value || topic.domainCode === selectedCategory.value),
 )
-const chartRows = computed(() =>
-  selectedCategory.value ? data.value?.topic_comparisons || [] : data.value?.categories || [],
-)
-const chartHeight = computed(() => `${Math.max(420, chartRows.value.length * 58 + 90)}px`)
+const chartRows = computed(() => {
+  const rows = selectedCategory.value
+    ? data.value?.topic_comparisons || []
+    : data.value?.categories || []
+  const value = (row: (typeof rows)[number]) =>
+    mode.value === 'count'
+      ? row.left.feedback_count + row.right.feedback_count
+      : (row.left.ratio || 0) + (row.right.ratio || 0)
+  return [...rows].sort((left, right) => {
+    const difference = value(right) - value(left)
+    return difference || left.name.localeCompare(right.name, 'zh-CN')
+  })
+})
+const chartHeight = computed(() => `${Math.max(440, chartRows.value.length * 54 + 130)}px`)
 const loading = ref(false)
 const error = ref('')
 const mode = ref<'count' | 'ratio'>('ratio')
@@ -90,18 +100,32 @@ const comparisonSummary = computed(() => {
 })
 
 const chartOption = computed<EChartsOption>(() => ({
-  tooltip: { trigger: 'axis', axisPointer: { type: 'shadow' } },
-  legend: { textStyle: { color: '#96adc6' } },
-  grid: { left: 90, right: 26, top: 54, bottom: 30 },
+  tooltip: {
+    trigger: 'axis',
+    axisPointer: { type: 'shadow' },
+    valueFormatter: (value: number | string) =>
+      mode.value === 'ratio' ? `${Number(value).toFixed(1)}%` : `${value} 条`,
+  },
+  legend: {
+    type: 'scroll',
+    top: 8,
+    right: 12,
+    textStyle: { color: '#96adc6' },
+  },
+  grid: { left: 118, right: 76, top: 58, bottom: 34, containLabel: true },
   xAxis: {
     type: 'value',
-    axisLabel: { color: '#96adc6', formatter: mode.value === 'ratio' ? '{value}%' : '{value}' },
+    axisLabel: {
+      color: '#96adc6',
+      formatter: mode.value === 'ratio' ? '{value}%' : '{value} 条',
+    },
     splitLine: { lineStyle: { color: '#29435c55' } },
   },
   yAxis: {
     type: 'category',
     data: chartRows.value.map((item) => item.name),
-    axisLabel: { color: '#edf5ff' },
+    inverse: true,
+    axisLabel: { color: '#edf5ff', width: 104, overflow: 'truncate' },
   },
   series: data.value
     ? [
@@ -113,7 +137,15 @@ const chartOption = computed<EChartsOption>(() => ({
               ? item.left.feedback_count
               : Number(((item.left.ratio || 0) * 100).toFixed(1)),
           ),
-          itemStyle: { color: '#35b9f0' },
+          barMaxWidth: 22,
+          barGap: '24%',
+          label: {
+            show: true,
+            position: 'right',
+            color: '#c9d9e8',
+            formatter: mode.value === 'ratio' ? '{c}%' : '{c} 条',
+          },
+          itemStyle: { color: '#35b9f0', borderRadius: [0, 4, 4, 0] },
         },
         {
           name: data.value.right.product_name,
@@ -123,7 +155,14 @@ const chartOption = computed<EChartsOption>(() => ({
               ? item.right.feedback_count
               : Number(((item.right.ratio || 0) * 100).toFixed(1)),
           ),
-          itemStyle: { color: '#42d6c6' },
+          barMaxWidth: 22,
+          label: {
+            show: true,
+            position: 'right',
+            color: '#c9d9e8',
+            formatter: mode.value === 'ratio' ? '{c}%' : '{c} 条',
+          },
+          itemStyle: { color: '#42d6c6', borderRadius: [0, 4, 4, 0] },
         },
       ]
     : [],
@@ -312,7 +351,7 @@ onMounted(async () => {
                 : '一级分类整体对比'
             }}
           </h2>
-          <p>展示所选分类下全部二级项；比例分母为各产品已完成分析的有效用户反馈</p>
+          <p>数量按反馈条数展示；占比以各产品全部有效反馈为分母，并标注每项数值</p>
         </div>
         <el-radio-group v-model="mode" size="small"
           ><el-radio-button value="count">数量</el-radio-button
@@ -495,6 +534,10 @@ onMounted(async () => {
   .product-selectors,
   .product-selectors .el-select {
     width: 100%;
+  }
+  .panel-heading {
+    align-items: flex-start;
+    flex-direction: column;
   }
 }
 </style>
