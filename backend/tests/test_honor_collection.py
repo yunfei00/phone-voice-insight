@@ -175,6 +175,7 @@ class KnownBoundaryHonorCollector(FixtureHonorCollector):
                         "thread_url": f"https://club.honor.com/cn/thread-{thread_id}-1-1.html",
                         "title": "荣耀Power2 已知帖子",
                         "topic_tags": ["#荣耀Power2#"],
+                        "reply_count": "0",
                     },
                 )
                 for thread_id in range(1, 26)
@@ -191,7 +192,7 @@ class KnownBoundaryHonorCollector(FixtureHonorCollector):
                     "published_at": published_at,
                     "author_role_text": "LV7",
                     "source_url": f"https://club.honor.com/cn/thread-{thread_id}-1-1.html",
-                    "raw_data": {"topic_tags": ["#荣耀Power2#"]},
+                    "raw_data": {"thread_id": thread_id, "topic_tags": ["#荣耀Power2#"]},
                 },
             )
         ]
@@ -240,3 +241,76 @@ def test_incremental_scans_configured_window_despite_known_threads(
     assert collector.thread_fetches == 25
     assert task.known_threads == 25
     assert not task.stopped_at_known_boundary
+
+
+@pytest.mark.django_db
+def test_incremental_retries_known_thread_when_published_time_is_missing(
+    honor_source_target: SourceTarget,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    collector = KnownBoundaryHonorCollector()
+    monkeypatch.setattr("apps.collection.services.collection_runner.get_collector", lambda _source_code: collector)
+    honor_source_target.config_json = {
+        "topic_id": 595,
+        "max_topic_pages": 1,
+        "max_threads": 30,
+        "incremental_deep_scan_every": 48,
+    }
+    honor_source_target.save(update_fields=("config_json", "updated_at"))
+
+    now = datetime.now(UTC)
+    previous = CollectionTask.objects.create(
+        source_target=honor_source_target,
+        task_type=CollectionTaskType.INCREMENTAL,
+        status=CollectionStatus.SUCCESS,
+        finished_at=now,
+        last_checkpoint={"reply_count_snapshot": {str(value): 0 for value in range(1, 26)}},
+    )
+    assert previous.status == CollectionStatus.SUCCESS
+    ReviewRecord.objects.bulk_create(
+        [
+            ReviewRecord(
+                source=honor_source_target.source,
+                source_target=honor_source_target,
+                product=honor_source_target.product,
+                external_id=f"thread:{thread_id}",
+                record_type="THREAD",
+                title="荣耀Power2 已知帖子",
+                content=f"已知帖子 {thread_id}",
+                content_hash=f"{thread_id:064d}",
+                raw_data=(
+                    {
+                        "thread_id": str(thread_id),
+                        "published_at_parse_reason": "source_time_missing",
+                    }
+                    if thread_id == 1
+                    else {"thread_id": str(thread_id)}
+                ),
+                published_at=None if thread_id == 1 else now,
+                collected_at=now,
+            )
+            for thread_id in range(1, 26)
+        ]
+    )
+
+    task = CollectionTask.objects.create(
+        source_target=honor_source_target,
+        task_type=CollectionTaskType.INCREMENTAL,
+        requested_limit=25,
+    )
+    while task.id % 48 == 0:
+        task = CollectionTask.objects.create(
+            source_target=honor_source_target,
+            task_type=CollectionTaskType.INCREMENTAL,
+            requested_limit=25,
+        )
+
+    summary = run_collection(task.id)
+
+    assert summary.scanned_threads == 25
+    assert collector.thread_fetches == 1
+    refreshed = ReviewRecord.objects.get(source=honor_source_target.source, external_id="thread:1")
+    assert refreshed.published_at == datetime(2026, 1, 19, 10, 0, tzinfo=UTC)
+    assert "published_at_parse_reason" not in refreshed.raw_data
+    assert ReviewRecord.objects.count() == 25
+
