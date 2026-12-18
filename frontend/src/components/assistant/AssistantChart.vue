@@ -30,7 +30,7 @@ const validSpec = computed(() => {
     spec.series.length > 0 && spec.series.every((series) => Array.isArray(series.data))
 })
 
-function buildOption(): echarts.EChartsOption {
+function buildOption(): Record<string, unknown> {
   const spec = props.spec
   const isPie = spec.chart_type === 'donut'
   const horizontal = spec.chart_type === 'horizontal_bar'
@@ -80,7 +80,7 @@ function buildOption(): echarts.EChartsOption {
 function render() {
   if (!host.value || !validSpec.value) return
   if (!instance) instance = echarts.init(host.value)
-  instance.setOption(buildOption(), true)
+  instance.setOption(buildOption() as echarts.EChartsOption, true)
   instance.resize()
 }
 
