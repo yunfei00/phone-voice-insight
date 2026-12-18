@@ -430,7 +430,9 @@ def _product_chart_metric(row: Any, metric: str) -> int:
 
 def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
     """Build a versioned chart contract from trusted business-tool results."""
-    meta = result.get("meta") if isinstance(result.get("meta"), dict) else {}
+    meta: dict[str, Any] = {}
+    if isinstance(result.get("meta"), dict):
+        meta = result["meta"]
     chart: dict[str, Any] | None = None
 
     if name in {"get_feedback_trends", "get_issue_trends"}:
