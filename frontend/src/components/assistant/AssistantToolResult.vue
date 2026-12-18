@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import AssistantChart from '@/components/assistant/AssistantChart.vue'
+import AssistantChart, { type ChartSpec } from '@/components/assistant/AssistantChart.vue'
 
 const props = defineProps<{ result: Record<string, unknown> }>()
 
@@ -8,7 +8,7 @@ type Row = Record<string, unknown>
 
 const chart = computed(() => {
   const value = props.result.chart
-  return value && typeof value === 'object' ? (value as never) : null
+  return value && typeof value === 'object' ? (value as ChartSpec) : null
 })
 const overview = computed<Row | null>(() => {
   const value = props.result.overview
