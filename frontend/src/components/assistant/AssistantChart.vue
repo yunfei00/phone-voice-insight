@@ -28,7 +28,9 @@ export type ChartSpec = {
 }
 
 const props = defineProps<{ spec: ChartSpec }>()
-const emit = defineEmits<{ drilldown: [payload: { chartTitle: string; name: string; value: number | string }] }>()
+const emit = defineEmits<{
+  drilldown: [payload: { chartTitle: string; name: string; value: number | string }]
+}>()
 const host = ref<HTMLElement>()
 let instance: echarts.ECharts | undefined
 
@@ -107,7 +109,6 @@ function buildOption(): Record<string, unknown> {
   }
 }
 
-
 function exportCsv() {
   const spec = props.spec
   const labels = spec.x_axis?.data || []
@@ -121,7 +122,9 @@ function exportCsv() {
   ])
   if (spec.chart_type === 'donut') {
     const pieRows = spec.series[0]?.data || []
-    rows = pieRows.map((item) => typeof item === 'object' ? [item.name, item.value] : [String(item), ''])
+    rows = pieRows.map((item) =>
+      typeof item === 'object' ? [item.name, item.value] : [String(item), ''],
+    )
     header.splice(1, header.length - 1, '数量')
   }
   const csv = [header, ...rows].map((row) => row.map((value) => {
@@ -139,9 +142,12 @@ function exportCsv() {
 
 function handleChartClick(params: { name?: string; value?: unknown }) {
   if (!params.name) return
-  const value = typeof params.value === 'number' || typeof params.value === 'string'
-    ? params.value
-    : Array.isArray(params.value) ? String(params.value[params.value.length - 1] ?? '') : ''
+  const value =
+    typeof params.value === 'number' || typeof params.value === 'string'
+      ? params.value
+      : Array.isArray(params.value)
+        ? String(params.value[params.value.length - 1] ?? '')
+        : ''
   emit('drilldown', { chartTitle: props.spec.title, name: params.name, value })
 }
 
@@ -173,7 +179,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-if="validSpec" class="assistant-chart">
-    <div class="chart-toolbar"><button type="button" @click="exportCsv">导出 CSV</button></div>
+    <div class="chart-toolbar">
+      <button type="button" @click="exportCsv">导出 CSV</button>
+    </div>
     <div ref="host" class="chart-canvas" role="img" :aria-label="spec.title" />
     <p v-if="spec.meta?.start_date && spec.meta?.end_date" class="chart-meta">
       时间范围：{{ spec.meta.start_date }} 至 {{ spec.meta.end_date }}
