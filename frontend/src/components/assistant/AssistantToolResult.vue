@@ -41,6 +41,7 @@ function productMetric(row: Row, name: string): unknown {
 
 <template>
   <section v-if="hasResult" class="tool-result">
+    <AssistantChart v-if="chart" :spec="chart" />
     <div v-if="overview" class="metric-grid">
       <div>
         <span>原始反馈</span><strong>{{ overview.raw_feedback ?? 0 }}</strong>
