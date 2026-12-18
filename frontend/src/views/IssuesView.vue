@@ -230,10 +230,7 @@ onMounted(async () => {
       </div>
     </section>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
-    <section
-      v-if="category && feedbackTotal !== null"
-      class="tech-panel category-summary"
-    >
+    <section v-if="category && feedbackTotal !== null" class="tech-panel category-summary">
       <div>
         <span>一级分类「{{ categoryLabel(category) }}」关联反馈</span>
         <strong>{{ feedbackTotal }}</strong>
