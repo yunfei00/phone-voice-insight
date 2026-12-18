@@ -94,10 +94,9 @@ export const getDashboardMetricEvidence = async (
   params: DashboardFilters & { page?: number; page_size?: number },
 ): Promise<DashboardMetricEvidence> =>
   (
-    await apiClient.get<DashboardMetricEvidence>(
-      `/dashboard/metrics/${metric}/evidence/`,
-      { params },
-    )
+    await apiClient.get<DashboardMetricEvidence>(`/dashboard/metrics/${metric}/evidence/`, {
+      params,
+    })
   ).data
 
 export interface DashboardPreference {
@@ -1266,9 +1265,7 @@ export interface HistoricalReclassificationStatus {
   active_batch_id: number | null
   latest_batch: StructuredBatch | null
 }
-export async function getHistoricalReclassificationStatus(): Promise<
-  HistoricalReclassificationStatus
-> {
+export async function getHistoricalReclassificationStatus(): Promise<HistoricalReclassificationStatus> {
   return (
     await apiClient.get<HistoricalReclassificationStatus>(
       '/structured-batches/reclassification-status/',
