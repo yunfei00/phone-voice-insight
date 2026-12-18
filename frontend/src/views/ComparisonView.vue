@@ -103,8 +103,8 @@ const chartOption = computed<EChartsOption>(() => ({
   tooltip: {
     trigger: 'axis',
     axisPointer: { type: 'shadow' },
-    valueFormatter: (value: number | string) =>
-      mode.value === 'ratio' ? `${Number(value).toFixed(1)}%` : `${value} 条`,
+    valueFormatter: (value: unknown) =>
+      mode.value === 'ratio' ? `${Number(value).toFixed(1)}%` : `${String(value)} 条`,
   },
   legend: {
     type: 'scroll',
