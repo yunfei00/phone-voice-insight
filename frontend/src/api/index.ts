@@ -866,7 +866,12 @@ export const getDashboardProducts = async (
     .data.results
 
 export const getDashboardComparison = async (
-  params: DashboardFilters & { left_product_id?: number; right_product_id?: number },
+  params: DashboardFilters & {
+    left_product_id?: number
+    right_product_id?: number
+    category?: string
+    topics?: string
+  },
 ): Promise<DashboardComparison> =>
   (await apiClient.get<DashboardComparison>('/dashboard/comparison/', { params })).data
 
