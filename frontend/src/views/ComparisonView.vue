@@ -78,7 +78,7 @@ const chartOption = computed<EChartsOption>(() => ({
   },
   yAxis: {
     type: 'category',
-    data: data.value?.categories.map((item) => item.name) || [],
+    data: chartRows.value.map((item) => item.name) || [],
     axisLabel: { color: '#edf5ff' },
   },
   series: data.value
@@ -86,7 +86,7 @@ const chartOption = computed<EChartsOption>(() => ({
         {
           name: data.value.left.product_name,
           type: 'bar',
-          data: data.value.categories.map((item) =>
+          data: chartRows.value.map((item) =>
             mode.value === 'count'
               ? item.left.feedback_count
               : Number(((item.left.ratio || 0) * 100).toFixed(1)),
@@ -96,7 +96,7 @@ const chartOption = computed<EChartsOption>(() => ({
         {
           name: data.value.right.product_name,
           type: 'bar',
-          data: data.value.categories.map((item) =>
+          data: chartRows.value.map((item) =>
             mode.value === 'count'
               ? item.right.feedback_count
               : Number(((item.right.ratio || 0) * 100).toFixed(1)),
@@ -124,6 +124,8 @@ async function load(): Promise<void> {
         source_id: filters.value.source_id,
         start_date: filters.value.start_date,
         end_date: filters.value.end_date,
+        category: selectedCategory.value || undefined,
+        topics: selectedCategory.value ? selectedTopics.value.join(',') : undefined,
       },
     })
   } catch (reason) {
