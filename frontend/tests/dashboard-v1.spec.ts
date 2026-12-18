@@ -207,6 +207,8 @@ describe('V1 Dashboard pages', () => {
       reliable: true,
       reliability_message: null,
       categories: [],
+      selected_category: null,
+      topic_comparisons: [],
     }
     vi.mocked(getDashboardComparison).mockResolvedValue(comparison)
     const report = {
