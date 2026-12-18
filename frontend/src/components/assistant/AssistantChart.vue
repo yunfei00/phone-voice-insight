@@ -7,6 +7,7 @@ type ChartSeries = {
   type?: string
   data: Array<number | { name: string; value: number }>
 }
+
 export type ChartSpec = {
   type: 'chart'
   version: number
@@ -17,7 +18,12 @@ export type ChartSpec = {
   x_axis?: { type?: string; name?: string; data?: string[] }
   y_axis?: { type?: string; name?: string }
   series: ChartSeries[]
-  meta?: { start_date?: string | null; end_date?: string | null; sample_size?: number; scope_note?: string }
+  meta?: {
+    start_date?: string | null
+    end_date?: string | null
+    sample_size?: number
+    scope_note?: string
+  }
 }
 
 const props = defineProps<{ spec: ChartSpec }>()
@@ -26,8 +32,13 @@ let instance: echarts.ECharts | undefined
 
 const validSpec = computed(() => {
   const spec = props.spec
-  return spec?.type === 'chart' && spec.version === 1 && Array.isArray(spec.series) &&
-    spec.series.length > 0 && spec.series.every((series) => Array.isArray(series.data))
+  return (
+    spec?.type === 'chart' &&
+    spec.version === 1 &&
+    Array.isArray(spec.series) &&
+    spec.series.length > 0 &&
+    spec.series.every((series) => Array.isArray(series.data))
+  )
 })
 
 function buildOption(): Record<string, unknown> {
@@ -35,7 +46,12 @@ function buildOption(): Record<string, unknown> {
   const isPie = spec.chart_type === 'donut'
   const horizontal = spec.chart_type === 'horizontal_bar'
   const series = spec.series.map((item) => {
-    const type = isPie ? 'pie' : spec.chart_type === 'bar' || horizontal || spec.chart_type === 'stacked_bar' ? 'bar' : 'line'
+    const type = isPie
+      ? 'pie'
+      : spec.chart_type === 'bar' || horizontal || spec.chart_type === 'stacked_bar'
+        ? 'bar'
+        : 'line'
+
     return {
       name: item.name,
       type,
@@ -50,29 +66,41 @@ function buildOption(): Record<string, unknown> {
       label: isPie ? { show: true, formatter: '{b}: {d}%' } : undefined,
     }
   })
+
   return {
     backgroundColor: 'transparent',
-    title: { text: spec.title, subtext: spec.description || '', left: 4, top: 2, textStyle: { color: '#edf5ff', fontSize: 14 }, subtextStyle: { color: '#96adc6', fontSize: 11 } },
+    title: {
+      text: spec.title,
+      subtext: spec.description || '',
+      left: 4,
+      top: 2,
+      textStyle: { color: '#edf5ff', fontSize: 14 },
+      subtextStyle: { color: '#96adc6', fontSize: 11 },
+    },
     color: ['#35b9f0', '#42d6c6', '#f6bd60', '#ee6c8a', '#9b8afb', '#70c1b3'],
     tooltip: { trigger: isPie ? 'item' : 'axis' },
     legend: { top: 42, textStyle: { color: '#cfe2f5' } },
     grid: isPie ? undefined : { left: 52, right: 18, top: 76, bottom: 48, containLabel: true },
-    xAxis: isPie ? undefined : {
-      type: horizontal ? 'value' : 'category',
-      name: horizontal ? spec.y_axis?.name : spec.x_axis?.name,
-      data: horizontal ? undefined : spec.x_axis?.data || [],
-      axisLabel: { color: '#96adc6', hideOverlap: true },
-      axisLine: { lineStyle: { color: '#49627b' } },
-      splitLine: { show: horizontal, lineStyle: { color: '#29435c' } },
-    },
-    yAxis: isPie ? undefined : {
-      type: horizontal ? 'category' : 'value',
-      name: horizontal ? spec.x_axis?.name : spec.y_axis?.name,
-      data: horizontal ? spec.x_axis?.data || [] : undefined,
-      axisLabel: { color: '#96adc6' },
-      axisLine: { lineStyle: { color: '#49627b' } },
-      splitLine: { lineStyle: { color: '#29435c' } },
-    },
+    xAxis: isPie
+      ? undefined
+      : {
+          type: horizontal ? 'value' : 'category',
+          name: horizontal ? spec.y_axis?.name : spec.x_axis?.name,
+          data: horizontal ? undefined : spec.x_axis?.data || [],
+          axisLabel: { color: '#96adc6', hideOverlap: true },
+          axisLine: { lineStyle: { color: '#49627b' } },
+          splitLine: { show: horizontal, lineStyle: { color: '#29435c' } },
+        },
+    yAxis: isPie
+      ? undefined
+      : {
+          type: horizontal ? 'category' : 'value',
+          name: horizontal ? spec.x_axis?.name : spec.y_axis?.name,
+          data: horizontal ? spec.x_axis?.data || [] : undefined,
+          axisLabel: { color: '#96adc6' },
+          axisLine: { lineStyle: { color: '#49627b' } },
+          splitLine: { lineStyle: { color: '#29435c' } },
+        },
     series: horizontal ? series.map((item) => ({ ...item, data: item.data })) : series,
   }
 }
@@ -129,6 +157,8 @@ onBeforeUnmount(() => {
   font-size: 12px;
 }
 @media (max-width: 640px) {
-  .chart-canvas { height: 280px; }
+  .chart-canvas {
+    height: 280px;
+  }
 }
 </style>
