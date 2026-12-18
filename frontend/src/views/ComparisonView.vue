@@ -118,7 +118,7 @@ const chartOption = computed<EChartsOption>(() => ({
         {
           name: data.value.right.product_name,
           type: 'bar',
-          data: data.value.categories.map((item) =>
+          data: chartRows.value.map((item) =>
             mode.value === 'count'
               ? item.right.feedback_count
               : Number(((item.right.ratio || 0) * 100).toFixed(1)),
@@ -132,7 +132,8 @@ const chartOption = computed<EChartsOption>(() => ({
 function changeCategory(value: string | undefined): void {
   selectedCategory.value = value || ''
   const domain = taxonomy.value?.domains.find((item) => item.tag_id === selectedCategory.value)
-  selectedTopics.value = domain?.children.filter((item) => item.enabled).map((item) => item.tag_id) || []
+  selectedTopics.value =
+    domain?.children.filter((item) => item.enabled).map((item) => item.tag_id) || []
   void load()
 }
 
@@ -177,7 +178,8 @@ onMounted(async () => {
   if (taxonomyResponse.domains.some((item) => item.enabled && item.tag_id === requestedCategory)) {
     selectedCategory.value = requestedCategory
     const domain = taxonomyResponse.domains.find((item) => item.tag_id === requestedCategory)
-    const availableTopics = domain?.children.filter((item) => item.enabled).map((item) => item.tag_id) || []
+    const availableTopics =
+      domain?.children.filter((item) => item.enabled).map((item) => item.tag_id) || []
     selectedTopics.value =
       typeof route.query.topics === 'string'
         ? route.query.topics.split(',').filter((code) => availableTopics.includes(code))
@@ -303,7 +305,13 @@ onMounted(async () => {
     <section class="tech-panel chart-section">
       <div class="panel-heading">
         <div>
-          <h2>{{ selectedCategory ? `${taxonomy?.domains.find((item) => item.tag_id === selectedCategory)?.name || '分类'} · 二级体验问题对比` : '一级分类整体对比' }}</h2>
+          <h2>
+            {{
+              selectedCategory
+                ? `${taxonomy?.domains.find((item) => item.tag_id === selectedCategory)?.name || '分类'} · 二级体验问题对比`
+                : '一级分类整体对比'
+            }}
+          </h2>
           <p>展示所选分类下全部二级项；比例分母为各产品已完成分析的有效用户反馈</p>
         </div>
         <el-radio-group v-model="mode" size="small"
