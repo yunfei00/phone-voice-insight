@@ -372,7 +372,7 @@ onMounted(async () => {
       </article>
     </section>
     <section class="communication-panel">
-      <h2>全量通信 TOP 问题子类</h2>
+      <h2>全量通信问题子类</h2>
       <p>按独立原始反馈去重统计，非分页抽样</p>
       <TechChart
         :option="chart"
