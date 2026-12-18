@@ -19,7 +19,7 @@ from collectors.base import (
 from collectors.honor_club.normalizer import is_product_related
 from collectors.honor_club.parser import extract_thread_page_count, is_valid_thread_page
 from django.db import transaction
-from django.db.models import Max
+from django.db.models import Max, Q
 from django.utils import timezone
 
 from apps.collection.models import (
@@ -43,11 +43,28 @@ from apps.collection.services.orchestration import (
 )
 from apps.collection.services.review_persistence import persist_review
 from apps.products.models import ProductAlias
-from apps.reviews.models import ReviewRecord
+from apps.reviews.models import PendingHonorReview, ReviewRecord
 from apps.reviews.services.thread_tree import parse_human_count
 from apps.sources.models import SourceTarget
 
 logger = logging.getLogger(__name__)
+
+
+def _thread_has_missing_published_at(source_target: SourceTarget, thread_id: str) -> bool:
+    """Keep Honor threads eligible for refresh while source publication time is missing."""
+    thread_external_id = f"thread:{thread_id}"
+    missing_reviews = ReviewRecord.objects.filter(
+        source_id=source_target.source_id,
+        published_at__isnull=True,
+        raw_data__published_at_parse_reason="source_time_missing",
+    ).filter(Q(external_id=thread_external_id) | Q(raw_data__thread_id=thread_id))
+    if missing_reviews.exists():
+        return True
+
+    return PendingHonorReview.objects.filter(
+        source_id=source_target.source_id,
+        payload__raw_data__published_at_parse_reason="source_time_missing",
+    ).filter(Q(external_id=thread_external_id) | Q(payload__raw_data__thread_id=thread_id)).exists()
 
 
 @dataclass(frozen=True)
@@ -858,7 +875,16 @@ def run_collection(
                     # Periodic deep scans still cover edits, deleted replies and unreliable counters.
                     listed_replies = parse_human_count(listing_data.get("reply_count"))
                     deep_scan_interval = _int_config(config, "incremental_deep_scan_every", 4, 48)
-                    if thread_was_known and listed_replies is not None and task.id % deep_scan_interval != 0:
+                    missing_published_at = (
+                        source_target.source.code == "HONOR_CLUB"
+                        and _thread_has_missing_published_at(source_target, thread_id)
+                    )
+                    if (
+                        thread_was_known
+                        and not missing_published_at
+                        and listed_replies is not None
+                        and task.id % deep_scan_interval != 0
+                    ):
                         if reply_count_snapshot.get(thread_id) == listed_replies:
                             fast_skipped_threads += 1
                             checkpoint = {
