@@ -129,9 +129,9 @@ const chartOption = computed<EChartsOption>(() => ({
     : [],
 }))
 
-function changeCategory(value: string): void {
-  selectedCategory.value = value
-  const domain = taxonomy.value?.domains.find((item) => item.tag_id === value)
+function changeCategory(value: string | undefined): void {
+  selectedCategory.value = value || ''
+  const domain = taxonomy.value?.domains.find((item) => item.tag_id === selectedCategory.value)
   selectedTopics.value = domain?.children.filter((item) => item.enabled).map((item) => item.tag_id) || []
   void load()
 }
