@@ -420,7 +420,6 @@ def tool_specs() -> list[dict[str, Any]]:
 
 
 
-
 def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
     """Build a versioned chart contract from trusted business-tool results."""
     meta = result.get("meta") if isinstance(result.get("meta"), dict) else {}
@@ -489,17 +488,12 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
                     {
                         "name": "有效反馈",
                         "type": "bar",
-                        "data": [
-                            int((row.get("overview") or {}).get("valid_feedback") or 0) for row in rows
-                        ],
+                        "data": [int((row.get("overview") or {}).get("valid_feedback") or 0) for row in rows],
                     },
                     {
                         "name": "明确问题",
                         "type": "bar",
-                        "data": [
-                            int((row.get("overview") or {}).get("explicit_issue_feedback") or 0)
-                            for row in rows
-                        ],
+                        "data": [int((row.get("overview") or {}).get("explicit_issue_feedback") or 0) for row in rows],
                     },
                 ],
             }
@@ -520,6 +514,7 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
         }
     )
     return chart
+
 
 def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
     model = TOOL_MODELS.get(name)
