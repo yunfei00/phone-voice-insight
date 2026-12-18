@@ -356,6 +356,65 @@ def test_issue_list_and_detail_trace_original_evidence(api_client, dashboard_dat
 
 
 @pytest.mark.django_db
+def test_issue_detail_preserves_search_by_default_and_can_expand_to_all_evidence(
+    api_client: APIClient,
+    dashboard_data: ReviewRecord,
+    product: Product,
+    source: DataSource,
+    source_target: SourceTarget,
+) -> None:
+    other = create_issue(
+        product=product,
+        source=source,
+        target=source_target,
+        external_id="other-evidence",
+    )
+    other.content = "另一条普通通信反馈"
+    other.save(update_fields=("content", "updated_at"))
+    other_analysis = other.structured_analyses.get()
+    other_analysis.summary = "普通网络体验"
+    other_analysis.save(update_fields=("summary", "updated_at"))
+    other_analysis.aspects.update(evidence_text="普通网络体验", phenomenon="普通网络体验")
+
+    search = "信号不稳定"
+    listing_params: dict[str, str | int] = {
+        "product_id": product.id,
+        "category": "NET",
+        "severity": "HIGH",
+        "search": search,
+    }
+    listing = api_client.get("/api/v1/dashboard/issues/", listing_params)
+    assert listing.status_code == 200
+    assert listing.data["count"] == 1
+    issue_id = listing.data["results"][0]["id"]
+    params: dict[str, str | int] = {
+        "product_id": product.id,
+        "category": "NET",
+        "severity": "HIGH",
+        "search": search,
+    }
+
+    filtered = api_client.get(f"/api/v1/dashboard/issues/{issue_id}/", params)
+    assert filtered.status_code == 200
+    assert len(filtered.data["evidence"]) == 1
+    assert filtered.data["evidence_scope"] == "filtered"
+
+    expanded = api_client.get(
+        f"/api/v1/dashboard/issues/{issue_id}/",
+        {**params, "evidence_scope": "all"},
+    )
+    assert expanded.status_code == 200
+    assert len(expanded.data["evidence"]) == 2
+    assert expanded.data["evidence_scope"] == "all"
+
+    invalid = api_client.get(
+        f"/api/v1/dashboard/issues/{issue_id}/",
+        {**params, "evidence_scope": "unknown"},
+    )
+    assert invalid.status_code == 400
+
+
+@pytest.mark.django_db
 @override_settings(DASHBOARD_WATCH_MIN_COUNT=1, DASHBOARD_WATCH_GROWTH_PERCENT=50)
 def test_watchlist_handles_zero_previous_period_as_new(api_client, dashboard_data):  # type: ignore[no-untyped-def]
     response = api_client.get("/api/v1/dashboard/overview/")
