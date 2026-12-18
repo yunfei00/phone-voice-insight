@@ -1,11 +1,11 @@
 import { createApp, nextTick } from 'vue'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-const chart = {
+const chart = vi.hoisted(() => ({
   setOption: vi.fn(),
   resize: vi.fn(),
   dispose: vi.fn(),
-}
+}))
 vi.mock('echarts', () => ({
   init: vi.fn(() => chart),
 }))
