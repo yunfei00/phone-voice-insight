@@ -402,20 +402,22 @@ def get_category_trends(value: CategoryTrendsInput) -> dict[str, Any]:
         cursor += timedelta(days=1)
     lookup = {(row["day"], str(row["aspect_code"])): int(row["count"]) for row in grouped}
     series = [
-        {"name": domain_labels.get(code, code), "data": [lookup.get(day, 0) for day in dates]}
-        for code in selected
+        {"name": domain_labels.get(code, code), "data": [lookup.get(day, 0) for day in dates]} for code in selected
     ]
-    return _json_safe({
-        "dates": dates,
-        "categories": [domain_labels.get(code, code) for code in selected],
-        "series": series,
-        "meta": {
-            "start_date": start_day, "end_date": end_day,
-            "sample_size": sum(totals.get(code, 0) for code in selected),
-            "data_cutoff": timezone.now(),
-            "scope_note": "按日统计最终有效语料中的负面问题反馈；仅展示所选周期累计量最高的分类。",
-        },
-    })
+    return _json_safe(
+        {
+            "dates": dates,
+            "categories": [domain_labels.get(code, code) for code in selected],
+            "series": series,
+            "meta": {
+                "start_date": start_day,
+                "end_date": end_day,
+                "sample_size": sum(totals.get(code, 0) for code in selected),
+                "data_cutoff": timezone.now(),
+                "scope_note": "按日统计最终有效语料中的负面问题反馈；仅展示所选周期累计量最高的分类。",
+            },
+        }
+    )
 
 
 def get_sentiment_trends(value: SentimentTrendsInput) -> dict[str, Any]:
@@ -438,17 +440,22 @@ def get_sentiment_trends(value: SentimentTrendsInput) -> dict[str, Any]:
         cursor += timedelta(days=1)
     series = [
         {"name": labels[key], "data": [lookup.get(day, 0) for day in dates]}
-        for key in order if any(lookup.get(day, 0) for day in dates)
+        for key in order
+        if any(lookup.get(day, 0) for day in dates)
     ]
-    return _json_safe({
-        "dates": dates, "series": series,
-        "meta": {
-            "start_date": start_day, "end_date": end_day,
-            "sample_size": sum(sum(item["data"]) for item in series),
-            "data_cutoff": timezone.now(),
-            "scope_note": "按日统计最终有效 AI 分析语料的整体情感，每条反馈按其整体情感计数一次。",
-        },
-    })
+    return _json_safe(
+        {
+            "dates": dates,
+            "series": series,
+            "meta": {
+                "start_date": start_day,
+                "end_date": end_day,
+                "sample_size": sum(sum(item["data"]) for item in series),
+                "data_cutoff": timezone.now(),
+                "scope_note": "按日统计最终有效 AI 分析语料的整体情感，每条反馈按其整体情感计数一次。",
+            },
+        }
+    )
 
 
 def get_feedback_trends(value: FeedbackTrendsInput) -> dict[str, Any]:
@@ -571,19 +578,35 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
             issue_rows = result.get("issues")
             if isinstance(issue_rows, list) and issue_rows:
                 ranked = issue_rows[:10]
-                chart["additional_charts"] = [{
-                    "chart_id": "top-issues", "chart_type": "horizontal_bar",
-                    "title": "TOP 问题排名", "description": "按明确问题反馈量排序，最多展示前十项",
-                    "x_axis": {"type": "category", "name": "问题", "data": [str(row.get("name") or row.get("topic_code") or "未命名") for row in ranked]},
-                    "y_axis": {"type": "value", "name": "反馈量"},
-                    "series": [{"name": "反馈量", "type": "bar", "data": [int(row.get("feedback_count") or 0) for row in ranked]}],
-                }]
+                chart["additional_charts"] = [
+                    {
+                        "chart_id": "top-issues",
+                        "chart_type": "horizontal_bar",
+                        "title": "TOP 问题排名",
+                        "description": "按明确问题反馈量排序，最多展示前十项",
+                        "x_axis": {
+                            "type": "category",
+                            "name": "问题",
+                            "data": [str(row.get("name") or row.get("topic_code") or "未命名") for row in ranked],
+                        },
+                        "y_axis": {"type": "value", "name": "反馈量"},
+                        "series": [
+                            {
+                                "name": "反馈量",
+                                "type": "bar",
+                                "data": [int(row.get("feedback_count") or 0) for row in ranked],
+                            }
+                        ],
+                    }
+                ]
     elif name == "get_category_trends":
         dates, rows = result.get("dates"), result.get("series")
         if isinstance(dates, list) and isinstance(rows, list) and rows:
             chart = {
-                "chart_id": "category-trends", "chart_type": "stacked_bar",
-                "title": "问题分类趋势", "description": "按日统计各一级分类的负面问题反馈量",
+                "chart_id": "category-trends",
+                "chart_type": "stacked_bar",
+                "title": "问题分类趋势",
+                "description": "按日统计各一级分类的负面问题反馈量",
                 "x_axis": {"type": "category", "name": "日期", "data": [str(day) for day in dates]},
                 "y_axis": {"type": "value", "name": "问题反馈量"},
                 "series": [{"name": str(row["name"]), "type": "bar", "data": row["data"]} for row in rows],
@@ -592,8 +615,10 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
         dates, rows = result.get("dates"), result.get("series")
         if isinstance(dates, list) and isinstance(rows, list) and rows:
             chart = {
-                "chart_id": "sentiment-trends", "chart_type": "line",
-                "title": "用户情感趋势", "description": "按日统计正面、中性、负面和混合情感反馈",
+                "chart_id": "sentiment-trends",
+                "chart_type": "line",
+                "title": "用户情感趋势",
+                "description": "按日统计正面、中性、负面和混合情感反馈",
                 "x_axis": {"type": "category", "name": "日期", "data": [str(day) for day in dates]},
                 "y_axis": {"type": "value", "name": "反馈数量"},
                 "series": [{"name": str(row["name"]), "type": "line", "data": row["data"]} for row in rows],

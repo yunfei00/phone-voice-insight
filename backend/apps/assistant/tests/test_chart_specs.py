@@ -46,7 +46,6 @@ def test_category_statistics_builds_donut_chart() -> None:
     assert chart["series"][0]["data"] == [{"name": "通信连接", "value": 7}]
 
 
-
 def test_category_trends_build_stacked_chart() -> None:
     chart = _chart_spec(
         "get_category_trends",
