@@ -6,10 +6,7 @@ const props = defineProps<{ result: Record<string, unknown> }>()
 
 type Row = Record<string, unknown>
 
-const chart = computed(() => {
-  const value = props.result.chart
-  return value && typeof value === 'object' ? (value as ChartSpec) : null
-})
+const chart = computed(() => props.result.chart as ChartSpec | undefined)
 const overview = computed<Row | null>(() => {
   const value = props.result.overview
   return value && typeof value === 'object' ? (value as Row) : null
@@ -24,13 +21,14 @@ const meta = computed<Row>(() =>
   props.result.meta && typeof props.result.meta === 'object' ? (props.result.meta as Row) : {},
 )
 
-const hasResult = computed(
-  () =>
-    chart.value ||
-    overview.value ||
-    products.value.length ||
-    posts.value.length ||
+const hasResult = computed(() =>
+  [
+    chart.value,
+    overview.value,
+    products.value.length,
+    posts.value.length,
     meta.value.scope_note,
+  ].some(Boolean),
 )
 const dateRange = computed(() =>
   meta.value.start_date && meta.value.end_date
