@@ -872,8 +872,8 @@ export const getDashboardIssues = async (
     page?: number
     page_size?: number
   } = {},
-): Promise<PaginatedResponse<DashboardIssue>> =>
-  (await apiClient.get<PaginatedResponse<DashboardIssue>>('/dashboard/issues/', { params })).data
+): Promise<PaginatedResponse<DashboardIssue> & { feedback_total?: number }> =>
+  (await apiClient.get<PaginatedResponse<DashboardIssue> & { feedback_total?: number }>('/dashboard/issues/', { params })).data
 
 export const getDashboardIssue = async (
   id: string,
