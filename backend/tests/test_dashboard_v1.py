@@ -446,13 +446,13 @@ def test_communication_evidence_is_paginated(api_client, dashboard_data, product
     last = api_client.get("/api/v1/structured-analyses/communication/", {"page": 3, "page_size": 10})
 
     assert first.status_code == second.status_code == last.status_code == 200
-    assert first.data["evidence"]["count"] == 24
+    assert first.data["evidence"]["count"] == 25
     assert first.data["evidence"]["total_pages"] == 3
     assert first.data["evidence"]["next"] == 2
     assert first.data["evidence"]["previous"] is None
     assert len(first.data["evidence"]["results"]) == 10
     assert len(second.data["evidence"]["results"]) == 10
-    assert len(last.data["evidence"]["results"]) == 4
+    assert len(last.data["evidence"]["results"]) == 5
     first_ids = {item["analysis__content_id"] for item in first.data["evidence"]["results"]}
     second_ids = {item["analysis__content_id"] for item in second.data["evidence"]["results"]}
     last_ids = {item["analysis__content_id"] for item in last.data["evidence"]["results"]}
