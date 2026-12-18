@@ -26,6 +26,7 @@ import OperationsView from '@/views/OperationsView.vue'
 const push = vi.fn()
 const replace = vi.fn()
 vi.mock('vue-router', () => ({
+  onBeforeRouteLeave: vi.fn(),
   useRoute: () => ({ query: {} }),
   useRouter: () => ({ push, replace }),
 }))
