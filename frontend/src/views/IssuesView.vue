@@ -223,7 +223,9 @@ onMounted(async () => {
         <span>一级分类「{{ categoryLabel(category) }}」关联反馈</span>
         <strong>{{ feedbackTotal }}</strong>
       </div>
-      <small>按独立原始反馈去重统计；下方二级问题按标签分别统计，同一条反馈命中多个标签时会在多个标签中出现，因此二级标签条数之和可能大于一级分类总数。</small>
+      <small>
+        按独立原始反馈去重统计；下方二级问题按标签分别统计，同一条反馈命中多个标签时会在多个标签中出现，因此二级标签条数之和可能大于一级分类总数。
+      </small>
     </section>
     <section class="tech-panel issue-table" v-loading="loading">
       <el-table :data="rows" empty-text="当前筛选范围暂无明确问题"
