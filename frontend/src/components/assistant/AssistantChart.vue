@@ -127,11 +127,17 @@ function exportCsv() {
     )
     header.splice(1, header.length - 1, '数量')
   }
-  const csv = [header, ...rows].map((row) => row.map((value) => {
-    const text = String(value ?? '')
-    return '"' + text.replace(/"/g, '""') + '"'
-  }).join(',')).join('\\r\\n')
-  const blob = new Blob(['\\ufeff', csv], { type: 'text/csv;charset=utf-8;' })
+  const csv = [header, ...rows]
+    .map((row) =>
+      row
+        .map((value) => {
+          const text = String(value ?? '')
+          return '"' + text.replace(/"/g, '""') + '"'
+        })
+        .join(','),
+    )
+    .join('\r\n')
+  const blob = new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8;' })
   const url = URL.createObjectURL(blob)
   const anchor = document.createElement('a')
   anchor.href = url

@@ -39,7 +39,10 @@ const dateRange = computed(() =>
 )
 
 function drilldown(payload: { chartTitle: string; name: string; value: number | string }) {
-  emit(\n    'drilldown',\n    `请进一步分析图表“${payload.chartTitle}”中的“${payload.name}”（数值：${payload.value}），查看相关问题及原始证据。`,\n  )
+  emit(
+    'drilldown',
+    `请进一步分析图表“${payload.chartTitle}”中的“${payload.name}”（数值：${payload.value}），查看相关问题及原始证据。`,
+  )
 }
 
 function productMetric(row: Row, name: string): unknown {
