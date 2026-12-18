@@ -265,9 +265,7 @@ def test_comparison_returns_selected_child_topics_and_all_issue_rows(
     source: DataSource,
     source_target: SourceTarget,
 ) -> None:
-    review = create_issue(
-        product=product, source=source, target=source_target, external_id="comparison-many-topics"
-    )
+    review = create_issue(product=product, source=source, target=source_target, external_id="comparison-many-topics")
     analysis = review.structured_analyses.get()
     for topic_code in (
         "NET.CALL",
@@ -496,7 +494,6 @@ def test_dashboard_visibility_is_independent_and_enforced(api_client, dashboard_
         == 200
     )
     assert client.get("/api/v1/dashboard/overview/").data["raw_feedback"] == 4
-
 
 
 @pytest.mark.django_db
