@@ -378,6 +378,9 @@ onMounted(async () => {
   justify-content: space-between;
   gap: 14px;
 }
+.compare-filters {
+  flex-wrap: wrap;
+}
 .taxonomy-filters {
   display: grid;
   grid-template-columns: minmax(180px, 240px) minmax(260px, 1fr) auto;
