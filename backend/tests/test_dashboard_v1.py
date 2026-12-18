@@ -357,8 +357,12 @@ def test_issue_list_and_detail_trace_original_evidence(api_client, dashboard_dat
 
 @pytest.mark.django_db
 def test_issue_detail_preserves_search_by_default_and_can_expand_to_all_evidence(
-    api_client, dashboard_data, product, source, source_target
-):  # type: ignore[no-untyped-def]
+    api_client: APIClient,
+    dashboard_data: ReviewRecord,
+    product: Product,
+    source: DataSource,
+    source_target: SourceTarget,
+) -> None:
     other = create_issue(
         product=product,
         source=source,
