@@ -162,22 +162,31 @@ const names: Record<string, string> = {
 const label = (code: string) => names[code] || code
 const categories = computed(() => data.value?.categories ?? [])
 const evidence = computed(() => evidenceItems.value)
+const chartHeight = computed(() => `${Math.max(440, categories.value.length * 42 + 100)}px`)
 const chart = computed<EChartsOption>(() => ({
-  tooltip: { trigger: 'axis' },
-  grid: { left: 115, right: 32, top: 20, bottom: 30 },
-  xAxis: { type: 'value', minInterval: 1, axisLabel: { color: '#96adc6' } },
+  tooltip: {
+    trigger: 'axis',
+    valueFormatter: (value: number | string) => `${value} 条`,
+  },
+  grid: { left: 142, right: 72, top: 18, bottom: 28, containLabel: true },
+  xAxis: {
+    type: 'value',
+    minInterval: 1,
+    axisLabel: { color: '#96adc6' },
+  },
   yAxis: {
     type: 'category',
     inverse: true,
-    data: categories.value.slice(0, 10).map((item) => label(item.topic_code)),
-    axisLabel: { color: '#edf5ff' },
+    data: categories.value.map((item) => label(item.topic_code)),
+    axisLabel: { color: '#edf5ff', width: 126, overflow: 'truncate' },
   },
   series: [
     {
       type: 'bar',
-      barMaxWidth: 18,
-      itemStyle: { color: '#35b9f0', borderRadius: [0, 8, 8, 0] },
-      data: categories.value.slice(0, 10).map((item) => item.count),
+      barMaxWidth: 22,
+      label: { show: true, position: 'right', color: '#c9d9e8', formatter: '{c} 条' },
+      itemStyle: { color: '#35b9f0', borderRadius: [0, 6, 6, 0] },
+      data: categories.value.map((item) => item.count),
     },
   ],
 }))
@@ -369,6 +378,7 @@ onMounted(async () => {
         :option="chart"
         :loading="loading"
         :empty="!categories.length"
+        :height="chartHeight"
         @chart-click="onChartClick"
       />
       <div class="communication-tags">
@@ -520,6 +530,15 @@ onMounted(async () => {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
+  margin-top: 16px;
+}
+.communication-tags :deep(.el-button) {
+  max-width: 100%;
+  white-space: normal;
+  height: auto;
+  min-height: 32px;
+  line-height: 1.45;
+  padding: 7px 11px;
 }
 .communication-tags :deep(.el-button) {
   margin: 0;
