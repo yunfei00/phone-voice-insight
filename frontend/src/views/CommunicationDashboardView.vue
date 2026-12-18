@@ -166,7 +166,7 @@ const chartHeight = computed(() => `${Math.max(440, categories.value.length * 42
 const chart = computed<EChartsOption>(() => ({
   tooltip: {
     trigger: 'axis',
-    valueFormatter: (value: number | string) => `${value} 条`,
+    valueFormatter: (value: unknown) => `${String(value)} 条`,
   },
   grid: { left: 142, right: 72, top: 18, bottom: 28, containLabel: true },
   xAxis: {
