@@ -402,7 +402,7 @@ def get_category_trends(value: CategoryTrendsInput) -> dict[str, Any]:
         cursor += timedelta(days=1)
     lookup = {(row["day"], str(row["aspect_code"])): int(row["count"]) for row in grouped}
     series = [
-        {"name": domain_labels.get(code, code), "data": [lookup.get(day, 0) for day in dates]} for code in selected
+        {"name": domain_labels.get(code, code), "data": [lookup.get((day, code), 0) for day in dates]} for code in selected
     ]
     return _json_safe(
         {
@@ -439,9 +439,9 @@ def get_sentiment_trends(value: SentimentTrendsInput) -> dict[str, Any]:
         dates.append(cursor)
         cursor += timedelta(days=1)
     series = [
-        {"name": labels[key], "data": [lookup.get(day, 0) for day in dates]}
+        {"name": labels[key], "data": [lookup.get((day, key), 0) for day in dates]}
         for key in order
-        if any(lookup.get(day, 0) for day in dates)
+        if any(lookup.get((day, key), 0) for day in dates)
     ]
     return _json_safe(
         {
