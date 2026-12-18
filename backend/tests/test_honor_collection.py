@@ -313,4 +313,3 @@ def test_incremental_retries_known_thread_when_published_time_is_missing(
     assert refreshed.published_at == datetime(2026, 1, 19, 10, 0, tzinfo=UTC)
     assert "published_at_parse_reason" not in refreshed.raw_data
     assert ReviewRecord.objects.count() == 25
-
