@@ -18,6 +18,7 @@ export type ChartSpec = {
   x_axis?: { type?: string; name?: string; data?: string[] }
   y_axis?: { type?: string; name?: string }
   series: ChartSeries[]
+  additional_charts?: ChartSpec[]
   meta?: {
     start_date?: string | null
     end_date?: string | null
@@ -27,6 +28,9 @@ export type ChartSpec = {
 }
 
 const props = defineProps<{ spec: ChartSpec }>()
+const emit = defineEmits<{
+  drilldown: [payload: { chartTitle: string; name: string; value: number | string }]
+}>()
 const host = ref<HTMLElement>()
 let instance: echarts.ECharts | undefined
 
@@ -105,9 +109,60 @@ function buildOption(): Record<string, unknown> {
   }
 }
 
+function exportCsv() {
+  const spec = props.spec
+  const labels = spec.x_axis?.data || []
+  const header = ['分类/日期', ...spec.series.map((item) => item.name)]
+  let rows = labels.map((label, index) => [
+    label,
+    ...spec.series.map((item) => {
+      const value = item.data[index]
+      return typeof value === 'object' ? value.value : value
+    }),
+  ])
+  if (spec.chart_type === 'donut') {
+    const pieRows = spec.series[0]?.data || []
+    rows = pieRows.map((item) =>
+      typeof item === 'object' ? [item.name, item.value] : [String(item), ''],
+    )
+    header.splice(1, header.length - 1, '数量')
+  }
+  const csv = [header, ...rows]
+    .map((row) =>
+      row
+        .map((value) => {
+          const text = String(value ?? '')
+          return '"' + text.replace(/"/g, '""') + '"'
+        })
+        .join(','),
+    )
+    .join('\r\n')
+  const blob = new Blob(['\ufeff', csv], { type: 'text/csv;charset=utf-8;' })
+  const url = URL.createObjectURL(blob)
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = (spec.chart_id || 'assistant-chart') + '.csv'
+  anchor.click()
+  URL.revokeObjectURL(url)
+}
+
+function handleChartClick(params: { name?: string; value?: unknown }) {
+  if (!params.name) return
+  const value =
+    typeof params.value === 'number' || typeof params.value === 'string'
+      ? params.value
+      : Array.isArray(params.value)
+        ? String(params.value[params.value.length - 1] ?? '')
+        : ''
+  emit('drilldown', { chartTitle: props.spec.title, name: params.name, value })
+}
+
 function render() {
   if (!host.value || !validSpec.value) return
-  if (!instance) instance = echarts.init(host.value)
+  if (!instance) {
+    instance = echarts.init(host.value)
+    instance.on('click', handleChartClick)
+  }
   instance.setOption(buildOption() as echarts.EChartsOption, true)
   instance.resize()
 }
@@ -130,6 +185,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div v-if="validSpec" class="assistant-chart">
+    <div class="chart-toolbar">
+      <button type="button" @click="exportCsv">导出 CSV</button>
+    </div>
     <div ref="host" class="chart-canvas" role="img" :aria-label="spec.title" />
     <p v-if="spec.meta?.start_date && spec.meta?.end_date" class="chart-meta">
       时间范围：{{ spec.meta.start_date }} 至 {{ spec.meta.end_date }}
@@ -146,6 +204,19 @@ onBeforeUnmount(() => {
   border: 1px solid #29435c;
   border-radius: 10px;
   background: #0a192a;
+}
+.chart-toolbar {
+  display: flex;
+  justify-content: flex-end;
+}
+.chart-toolbar button {
+  padding: 5px 10px;
+  border: 1px solid #49627b;
+  border-radius: 6px;
+  background: #12283f;
+  color: #cfe2f5;
+  cursor: pointer;
+  font-size: 12px;
 }
 .chart-canvas {
   width: 100%;

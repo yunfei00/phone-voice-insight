@@ -3,12 +3,12 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Callable
-from datetime import date
+from datetime import date, timedelta
 from typing import Any, Literal
 
 from django.core.serializers.json import DjangoJSONEncoder
 from django.db.models import Count, Max, Min, Q
-from django.db.models.functions import Coalesce
+from django.db.models.functions import Coalesce, TruncDate
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from langchain_core.tools import StructuredTool
@@ -76,6 +76,14 @@ class FeedbackTrendsInput(ToolInput):
     granularity: Literal["day"] = "day"
 
 
+class CategoryTrendsInput(ToolInput):
+    limit: int = Field(default=8, ge=1, le=12)
+
+
+class SentimentTrendsInput(ToolInput):
+    pass
+
+
 class ListProductsInput(BaseModel):
     model_config = ConfigDict(extra="forbid")
     search: str | None = Field(default=None, max_length=80)
@@ -110,6 +118,8 @@ TOOL_MODELS: dict[str, type[BaseModel]] = {
     "get_issue_evidence": IssueEvidenceInput,
     "get_feedback_trends": FeedbackTrendsInput,
     "get_issue_trends": FeedbackTrendsInput,
+    "get_category_trends": CategoryTrendsInput,
+    "get_sentiment_trends": SentimentTrendsInput,
 }
 
 TOOL_DESCRIPTIONS = {
@@ -123,6 +133,8 @@ TOOL_DESCRIPTIONS = {
     "get_issue_evidence": "获取指定问题的真实原始证据和来源链接。",
     "get_feedback_trends": "查询指定范围内有效反馈和明确问题的按日趋势。",
     "get_issue_trends": "查询指定范围内有效反馈和明确问题的按日趋势。",
+    "get_category_trends": "按日统计各一级问题分类的负面反馈趋势。",
+    "get_sentiment_trends": "按日统计正面、中性、负面和混合情感反馈趋势。",
 }
 
 
@@ -365,6 +377,88 @@ def get_issue_evidence(value: IssueEvidenceInput) -> dict[str, Any]:
     return _json_safe({"issue": detail, "meta": _meta(params, len(detail["evidence"]))})
 
 
+def get_category_trends(value: CategoryTrendsInput) -> dict[str, Any]:
+    _validate_scope(value)
+    params = _params(value)
+    limit = int(params.pop("limit", 8))
+    _, _, start_day, end_day = report_services.parse_range(params)
+    grouped = list(
+        report_services.issue_aspects(params)
+        .annotate(day=TruncDate(Coalesce("analysis__content__published_at", "analysis__content__collected_at")))
+        .values("day", "aspect_code")
+        .annotate(count=Count("analysis__content_id", distinct=True))
+        .order_by("day")
+    )
+    domain_labels, _ = report_services.taxonomy_labels()
+    totals: dict[str, int] = {}
+    for row in grouped:
+        code = str(row["aspect_code"])
+        totals[code] = totals.get(code, 0) + int(row["count"])
+    selected = [code for code, _ in sorted(totals.items(), key=lambda item: item[1], reverse=True)[:limit]]
+    dates: list[date] = []
+    cursor = start_day
+    while cursor <= end_day:
+        dates.append(cursor)
+        cursor += timedelta(days=1)
+    lookup = {(row["day"], str(row["aspect_code"])): int(row["count"]) for row in grouped}
+    series = [
+        {"name": domain_labels.get(code, code), "data": [lookup.get((day, code), 0) for day in dates]}
+        for code in selected
+    ]
+    return _json_safe(
+        {
+            "dates": dates,
+            "categories": [domain_labels.get(code, code) for code in selected],
+            "series": series,
+            "meta": {
+                "start_date": start_day,
+                "end_date": end_day,
+                "sample_size": sum(totals.get(code, 0) for code in selected),
+                "data_cutoff": timezone.now(),
+                "scope_note": "按日统计最终有效语料中的负面问题反馈, 仅展示所选周期累计量最高的分类。",
+            },
+        }
+    )
+
+
+def get_sentiment_trends(value: SentimentTrendsInput) -> dict[str, Any]:
+    _validate_scope(value)
+    params = _params(value)
+    _, _, start_day, end_day = report_services.parse_range(params)
+    grouped = list(
+        report_services.accepted_analyses(params)
+        .annotate(day=TruncDate(Coalesce("content__published_at", "content__collected_at")))
+        .values("day", "overall_sentiment")
+        .annotate(count=Count("content_id", distinct=True))
+    )
+    labels = {"POSITIVE": "正面", "NEUTRAL": "中性", "NEGATIVE": "负面", "MIXED": "混合"}
+    order = ("POSITIVE", "NEUTRAL", "NEGATIVE", "MIXED")
+    lookup = {(row["day"], row["overall_sentiment"]): int(row["count"]) for row in grouped}
+    dates: list[date] = []
+    cursor = start_day
+    while cursor <= end_day:
+        dates.append(cursor)
+        cursor += timedelta(days=1)
+    series = [
+        {"name": labels[key], "data": [lookup.get((day, key), 0) for day in dates]}
+        for key in order
+        if any(lookup.get((day, key), 0) for day in dates)
+    ]
+    return _json_safe(
+        {
+            "dates": dates,
+            "series": series,
+            "meta": {
+                "start_date": start_day,
+                "end_date": end_day,
+                "sample_size": sum(int(row["count"]) for row in grouped),
+                "data_cutoff": timezone.now(),
+                "scope_note": "按日统计最终有效 AI 分析语料的整体情感, 每条反馈按其整体情感计数一次。",
+            },
+        }
+    )
+
+
 def get_feedback_trends(value: FeedbackTrendsInput) -> dict[str, Any]:
     _validate_scope(value)
     params = _params(value)
@@ -384,6 +478,8 @@ TOOL_HANDLERS: dict[str, Callable[[Any], dict[str, Any]]] = {
     "get_issue_evidence": get_issue_evidence,
     "get_feedback_trends": get_feedback_trends,
     "get_issue_trends": get_feedback_trends,
+    "get_category_trends": get_category_trends,
+    "get_sentiment_trends": get_sentiment_trends,
 }
 
 
@@ -480,6 +576,54 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
                 "description": "各一级分类明确问题反馈量",
                 "series": [{"name": "问题反馈", "type": "pie", "data": data}],
             }
+            issue_rows = result.get("issues")
+            if isinstance(issue_rows, list) and issue_rows:
+                ranked = issue_rows[:10]
+                chart["additional_charts"] = [
+                    {
+                        "chart_id": "top-issues",
+                        "chart_type": "horizontal_bar",
+                        "title": "TOP 问题排名",
+                        "description": "按明确问题反馈量排序, 最多展示前十项",
+                        "x_axis": {
+                            "type": "category",
+                            "name": "问题",
+                            "data": [str(row.get("name") or row.get("topic_code") or "未命名") for row in ranked],
+                        },
+                        "y_axis": {"type": "value", "name": "反馈量"},
+                        "series": [
+                            {
+                                "name": "反馈量",
+                                "type": "bar",
+                                "data": [int(row.get("feedback_count") or 0) for row in ranked],
+                            }
+                        ],
+                    }
+                ]
+    elif name == "get_category_trends":
+        dates, rows = result.get("dates"), result.get("series")
+        if isinstance(dates, list) and isinstance(rows, list) and rows:
+            chart = {
+                "chart_id": "category-trends",
+                "chart_type": "stacked_bar",
+                "title": "问题分类趋势",
+                "description": "按日统计各一级分类的负面问题反馈量",
+                "x_axis": {"type": "category", "name": "日期", "data": [str(day) for day in dates]},
+                "y_axis": {"type": "value", "name": "问题反馈量"},
+                "series": [{"name": str(row["name"]), "type": "bar", "data": row["data"]} for row in rows],
+            }
+    elif name == "get_sentiment_trends":
+        dates, rows = result.get("dates"), result.get("series")
+        if isinstance(dates, list) and isinstance(rows, list) and rows:
+            chart = {
+                "chart_id": "sentiment-trends",
+                "chart_type": "line",
+                "title": "用户情感趋势",
+                "description": "按日统计正面、中性、负面和混合情感反馈",
+                "x_axis": {"type": "category", "name": "日期", "data": [str(day) for day in dates]},
+                "y_axis": {"type": "value", "name": "反馈数量"},
+                "series": [{"name": str(row["name"]), "type": "line", "data": row["data"]} for row in rows],
+            }
     elif name == "compare_products":
         rows = result.get("products")
         if isinstance(rows, list) and rows:
@@ -487,7 +631,7 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
                 "chart_id": "product-feedback-comparison",
                 "chart_type": "bar",
                 "title": "产品反馈对比",
-                "description": "比较有效反馈与明确问题数量",
+                "description": "从有效反馈、AI 分析量和明确问题三个维度比较产品",
                 "x_axis": {
                     "type": "category",
                     "name": "产品",
@@ -499,6 +643,11 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
                         "name": "有效反馈",
                         "type": "bar",
                         "data": [_product_chart_metric(row, "valid_feedback") for row in rows],
+                    },
+                    {
+                        "name": "AI 已分析",
+                        "type": "bar",
+                        "data": [_product_chart_metric(row, "ai_analyzed") for row in rows],
                     },
                     {
                         "name": "明确问题",
