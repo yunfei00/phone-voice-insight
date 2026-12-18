@@ -402,7 +402,8 @@ def get_category_trends(value: CategoryTrendsInput) -> dict[str, Any]:
         cursor += timedelta(days=1)
     lookup = {(row["day"], str(row["aspect_code"])): int(row["count"]) for row in grouped}
     series = [
-        {"name": domain_labels.get(code, code), "data": [lookup.get((day, code), 0) for day in dates]} for code in selected
+        {"name": domain_labels.get(code, code), "data": [lookup.get((day, code), 0) for day in dates]}
+        for code in selected
     ]
     return _json_safe(
         {
