@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { Search } from '@element-plus/icons-vue'
 import { onMounted, ref } from 'vue'
-import { useRoute, useRouter } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 
 import {
   getPagePreference,
@@ -30,6 +30,21 @@ const filters = ref<FilterValues>({
   end_date: String(route.query.end_date || ''),
 })
 const search = ref(String(route.query.search || ''))
+
+// 仅从用户问题洞察跳转到智能驾驶舱时清空搜索条件；其他跳转保留原搜索状态。
+onBeforeRouteLeave((to) => {
+  if (to.name !== 'dashboard') return
+  search.value = ''
+  void savePagePreference('issues', {
+    ...filters.value,
+    search: '',
+    category: category.value,
+    severity: severity.value,
+    ordering: ordering.value,
+  }).catch(() => {
+    /* Keep navigation available if preference persistence is unavailable. */
+  })
+})
 const category = ref(String(route.query.category || ''))
 const severity = ref('')
 const ordering = ref('-feedback_count')
