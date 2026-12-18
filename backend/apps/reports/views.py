@@ -27,8 +27,8 @@ from apps.reports.models import AggregateReport
 from apps.reports.services import (
     categories,
     comparison,
-    issue_detail,
     issue_aspects,
+    issue_detail,
     issue_rows,
     overview,
     product_summaries,
