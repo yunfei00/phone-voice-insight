@@ -258,6 +258,26 @@ def test_comparison_uses_analyzed_denominator_and_marks_small_samples(
 
 
 @pytest.mark.django_db
+def test_category_drilldown_reports_distinct_parent_feedback_total(api_client, product, source, source_target):  # type: ignore[no-untyped-def]
+    review = create_issue(product=product, source=source, target=source_target, external_id="multi-topic")
+    analysis = review.structured_analyses.get()
+    second_topic = analysis.aspects.get()
+    second_topic.pk = None
+    second_topic.topic_code = "NET.CALL"
+    second_topic.save()
+
+    response = api_client.get(
+        "/api/v1/dashboard/issues/",
+        {"product_id": product.id, "category": "NET"},
+    )
+
+    assert response.status_code == 200
+    assert response.data["count"] == 2  # Two child-topic rows.
+    assert response.data["feedback_total"] == 1  # One distinct parent-category feedback.
+    assert {row["topic_code"] for row in response.data["results"]} == {"NET.CELLULAR", "NET.CALL"}
+
+
+@pytest.mark.django_db
 def test_issue_list_and_detail_trace_original_evidence(api_client, dashboard_data, product):  # type: ignore[no-untyped-def]
     listing = api_client.get("/api/v1/dashboard/issues/", {"product_id": product.id})
     assert listing.status_code == 200
