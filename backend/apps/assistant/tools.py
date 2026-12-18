@@ -419,6 +419,15 @@ def tool_specs() -> list[dict[str, Any]]:
     ]
 
 
+
+def _product_chart_metric(row: Any, metric: str) -> int:
+    if not isinstance(row, dict):
+        return 0
+    overview = row.get("overview")
+    if not isinstance(overview, dict):
+        return 0
+    return int(overview.get(metric) or 0)
+
 def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
     """Build a versioned chart contract from trusted business-tool results."""
     meta = result.get("meta") if isinstance(result.get("meta"), dict) else {}
@@ -487,12 +496,12 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
                     {
                         "name": "有效反馈",
                         "type": "bar",
-                        "data": [int((row.get("overview") or {}).get("valid_feedback") or 0) for row in rows],
+                        "data": [_product_chart_metric(row, "valid_feedback") for row in rows],
                     },
                     {
                         "name": "明确问题",
                         "type": "bar",
-                        "data": [int((row.get("overview") or {}).get("explicit_issue_feedback") or 0) for row in rows],
+                        "data": [_product_chart_metric(row, "explicit_issue_feedback") for row in rows],
                     },
                 ],
             }
