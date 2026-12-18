@@ -192,6 +192,22 @@ describe('App', () => {
     app.unmount()
   })
 
+  it('AI智能助手仅管理员可见且普通用户不能直接访问', async () => {
+    const viewer = await mountApp('/ai-assistant', 'VIEWER')
+    await nextTick()
+    expect(router.currentRoute.value.path).toBe('/dashboard')
+    expect(viewer.container.textContent).not.toContain('AI智能助手')
+    viewer.app.unmount()
+
+    const analyst = await mountApp('/dashboard', 'ANALYST')
+    expect(analyst.container.textContent).not.toContain('AI智能助手')
+    analyst.app.unmount()
+
+    const admin = await mountApp('/dashboard', 'ADMIN')
+    expect(admin.container.textContent).toContain('AI智能助手')
+    admin.app.unmount()
+  })
+
   it('折叠后启用 ElMenu collapse、只保留图标并持久化', async () => {
     const { app, container } = await mountApp()
 
