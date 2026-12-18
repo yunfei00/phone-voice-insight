@@ -25,7 +25,12 @@ const meta = computed<Row>(() =>
 )
 
 const hasResult = computed(
-  () => chart.value || overview.value || products.value.length || posts.value.length || meta.value.scope_note,
+  () =>
+    chart.value ||
+    overview.value ||
+    products.value.length ||
+    posts.value.length ||
+    meta.value.scope_note,
 )
 const dateRange = computed(() =>
   meta.value.start_date && meta.value.end_date
