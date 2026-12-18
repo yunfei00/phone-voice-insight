@@ -28,6 +28,7 @@ from apps.reports.services import (
     categories,
     comparison,
     issue_detail,
+    issue_aspects,
     issue_rows,
     overview,
     product_summaries,
@@ -160,12 +161,18 @@ class DashboardComparisonView(APIView):
 class DashboardIssueListView(APIView):
     def get(self, request: Request) -> Response:
         def result() -> dict[str, Any]:
-            rows = issue_rows(_params(request))
+            params = _params(request)
+            rows = issue_rows(params)
+            # Keep the parent-category total on the same distinct-feedback
+            # basis as the dashboard category aggregate. Child topic rows may
+            # overlap when one feedback contains multiple topics.
+            feedback_total = issue_aspects(params).values("analysis__content_id").distinct().count()
             page = max(int(request.query_params.get("page", 1)), 1)
             page_size = min(max(int(request.query_params.get("page_size", 10)), 1), 100)
             start = (page - 1) * page_size
             return {
                 "count": len(rows),
+                "feedback_total": feedback_total,
                 "next": page + 1 if start + page_size < len(rows) else None,
                 "previous": page - 1 if page > 1 else None,
                 "results": rows[start : start + page_size],
