@@ -73,9 +73,9 @@ function productMetric(row: Row, name: string): unknown {
       已检索 {{ posts.length }} 个真实帖子
       <span v-if="meta.vector_status"> · 向量检索：{{ meta.vector_status }}</span>
     </div>
-    <p v-if="dateRange" class="scope">{{ dateRange }}</p>
-    <p v-if="meta.sample_size !== undefined" class="scope">样本量：{{ meta.sample_size }}</p>
-    <p v-if="meta.scope_note" class="scope">统计口径：{{ meta.scope_note }}</p>
+    <p v-if="dateRange && !chart" class="scope">{{ dateRange }}</p>
+    <p v-if="meta.sample_size !== undefined && !chart" class="scope">样本量：{{ meta.sample_size }}</p>
+    <p v-if="meta.scope_note && !chart" class="scope">统计口径：{{ meta.scope_note }}</p>
   </section>
 </template>
 
