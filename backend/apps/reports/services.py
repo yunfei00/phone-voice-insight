@@ -449,9 +449,7 @@ def comparison(params: Mapping[str, Any]) -> dict[str, Any]:
         enabled_children = [child for child in domain.children if child.enabled]
         allowed_codes = {child.tag_id for child in enabled_children}
         if "topics" in params:
-            selected_topic_codes = [
-                item.strip() for item in str(params.get("topics") or "").split(",") if item.strip()
-            ]
+            selected_topic_codes = [item.strip() for item in str(params.get("topics") or "").split(",") if item.strip()]
             if any(code not in allowed_codes for code in selected_topic_codes):
                 raise ValueError("二级分类必须属于所选一级分类")
         else:
