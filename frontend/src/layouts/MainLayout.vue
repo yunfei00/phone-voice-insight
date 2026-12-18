@@ -68,13 +68,14 @@ const navigationItems = computed(() => [
   ...baseNavigationItems.filter(
     (item) =>
       (!item.adminOnly || auth.isAdmin) &&
-      (auth.isAdmin || [
-        '/dashboard',
-        '/communication-dashboard',
-        '/comparison',
-        '/issues',
-        '/insight-reports',
-      ].includes(item.path)),
+      (auth.isAdmin ||
+        [
+          '/dashboard',
+          '/communication-dashboard',
+          '/comparison',
+          '/issues',
+          '/insight-reports',
+        ].includes(item.path)),
   ),
   ...(auth.isAdmin ? [{ path: '/users', label: '用户管理', icon: UserFilled }] : []),
 ])
