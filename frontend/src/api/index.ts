@@ -893,7 +893,13 @@ export const getDashboardIssues = async (
 
 export const getDashboardIssue = async (
   id: string,
-  params: DashboardFilters = {},
+  params: DashboardFilters & {
+    category?: string
+    severity?: string
+    search?: string
+    ordering?: string
+    evidence_scope?: 'filtered' | 'all'
+  } = {},
 ): Promise<DashboardIssueDetail> =>
   (
     await apiClient.get<DashboardIssueDetail>(`/dashboard/issues/${encodeURIComponent(id)}/`, {

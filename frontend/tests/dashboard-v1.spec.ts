@@ -25,9 +25,10 @@ import OperationsView from '@/views/OperationsView.vue'
 
 const push = vi.fn()
 const replace = vi.fn()
+const routeQuery: { query: Record<string, string> } = { query: {} }
 vi.mock('vue-router', () => ({
   onBeforeRouteLeave: vi.fn(),
-  useRoute: () => ({ query: {} }),
+  useRoute: () => routeQuery,
   useRouter: () => ({ push, replace }),
 }))
 vi.mock('@/components/TechChart.vue', () => ({
@@ -123,6 +124,7 @@ describe('V1 Dashboard pages', () => {
     window.localStorage.clear()
     push.mockReset()
     replace.mockReset()
+    routeQuery.query = {}
     const api = await import('@/api')
     vi.mocked(api.getProducts).mockResolvedValue({
       count: 2,
@@ -343,7 +345,8 @@ describe('V1 Dashboard pages', () => {
     expect(container.querySelector('.el-date-editor')).not.toBeNull()
     app.unmount()
   })
-  it('问题列表加载且按需请求证据详情', async () => {
+  it('问题列表搜索条件会传递到证据详情，并可切换全部证据', async () => {
+    routeQuery.query = { search: '地下车库信号不稳定', category: 'NET' }
     const { app, container } = mount(IssuesView)
     await flush()
     expect(container.textContent).toContain('蜂窝信号')
@@ -352,7 +355,15 @@ describe('V1 Dashboard pages', () => {
     )
     button?.click()
     await flush()
-    expect(getDashboardIssue).toHaveBeenCalledWith(issue.id, expect.any(Object))
+    expect(getDashboardIssue).toHaveBeenCalledWith(
+      issue.id,
+      expect.objectContaining({
+        search: '地下车库信号不稳定',
+        category: 'NET',
+        evidence_scope: 'filtered',
+      }),
+    )
+    expect(container.textContent).toContain('全部证据（不按关键词过滤）')
     expect(container.textContent).toContain('信号不稳定')
     app.unmount()
   })

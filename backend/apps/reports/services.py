@@ -552,7 +552,15 @@ def issue_detail(issue_id: str, params: Mapping[str, Any]) -> dict[str, Any]:
         product_id = int(product_id_text)
     except (TypeError, ValueError) as exc:
         raise ValueError("问题标识无效") from exc
+    evidence_scope = str(params.get("evidence_scope") or "filtered")
+    if evidence_scope not in {"filtered", "all"}:
+        raise ValueError("证据范围无效")
     scoped = dict(params)
+    scoped.pop("evidence_scope", None)
+    if evidence_scope == "all":
+        # Keep product/category/date/source/severity constraints, but let users
+        # explicitly broaden beyond the keyword that selected the issue row.
+        scoped.pop("search", None)
     scoped["product_id"] = product_id
     scoped["topic"] = topic_code
     row = next((item for item in issue_rows(scoped) if item["topic_code"] == topic_code), None)
@@ -581,6 +589,7 @@ def issue_detail(issue_id: str, params: Mapping[str, Any]) -> dict[str, Any]:
     return {
         **row,
         "summary": f"{row['product_name']} 用户反馈中的“{row['name']}”明确负面问题。",
+        "evidence_scope": evidence_scope,
         "trend": trends(trend_params),
         "evidence": evidence,
     }

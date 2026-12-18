@@ -59,6 +59,8 @@ const error = ref('')
 const drawer = ref(false)
 const detail = ref<DashboardIssueDetail>()
 const detailLoading = ref(false)
+const activeIssue = ref<DashboardIssue | null>(null)
+const evidenceScope = ref<'filtered' | 'all'>('filtered')
 const severityLabels: Record<string, string> = {
   CRITICAL: '严重',
   HIGH: '高',
@@ -120,14 +122,28 @@ async function load(persistPreference = true): Promise<void> {
     loading.value = false
   }
 }
-async function openIssue(item: DashboardIssue): Promise<void> {
-  drawer.value = true
+async function loadIssueDetail(scope: 'filtered' | 'all' = evidenceScope.value): Promise<void> {
+  if (!activeIssue.value) return
+  evidenceScope.value = scope
   detailLoading.value = true
   try {
-    detail.value = await getDashboardIssue(item.id, filters.value)
+    detail.value = await getDashboardIssue(activeIssue.value.id, {
+      ...filters.value,
+      search: scope === 'filtered' ? search.value || undefined : undefined,
+      category: category.value || undefined,
+      severity: severity.value || undefined,
+      ordering: ordering.value,
+      evidence_scope: scope,
+    })
   } finally {
     detailLoading.value = false
   }
+}
+async function openIssue(item: DashboardIssue): Promise<void> {
+  activeIssue.value = item
+  evidenceScope.value = 'filtered'
+  drawer.value = true
+  await loadIssueDetail('filtered')
 }
 function format(value: string | null): string {
   return value ? new Date(value).toLocaleString('zh-CN') : '暂无'
@@ -291,6 +307,13 @@ onMounted(async () => {
       <div v-loading="detailLoading" class="detail">
         <template v-if="detail"
           ><p class="summary">{{ detail.summary }}</p>
+          <div class="evidence-scope-control">
+            <span>证据范围</span>
+            <el-radio-group v-model="evidenceScope" size="small" @change="loadIssueDetail">
+              <el-radio-button label="filtered">当前筛选结果</el-radio-button>
+              <el-radio-button label="all">全部证据（不按关键词过滤）</el-radio-button>
+            </el-radio-group>
+          </div>
           <div class="detail-metrics">
             <span
               >关联反馈<strong>{{ detail.feedback_count }}</strong></span
@@ -382,6 +405,18 @@ onMounted(async () => {
 .el-pagination {
   justify-content: flex-end;
   margin-top: 18px;
+}
+.evidence-scope-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 14px 0;
+}
+.evidence-scope-control > span {
+  color: var(--pvi-muted);
+  font-size: 13px;
 }
 .detail .summary {
   padding: 14px;
