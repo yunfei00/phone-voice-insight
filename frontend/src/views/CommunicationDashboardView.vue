@@ -71,8 +71,14 @@ const evidenceLoading = ref(false)
 const evidenceError = ref('')
 type EvidenceItem = Awaited<ReturnType<typeof getCommunicationDashboard>>['evidence'][number]
 const evidenceItems = ref<EvidenceItem[]>([])
+const evidencePage = ref(1)
+const evidencePageSize = ref(20)
+const evidenceTotal = ref(0)
+const evidenceTotalPages = ref(0)
 let evidenceVersion = 0
-async function loadEvidence() {
+async function loadEvidence(page = evidencePage.value, pageSize = evidencePageSize.value) {
+  evidencePage.value = page
+  evidencePageSize.value = pageSize
   const version = ++evidenceVersion
   evidenceLoading.value = true
   evidenceError.value = ''
@@ -82,12 +88,20 @@ async function loadEvidence() {
       selected.value,
       datePreset.value === 'all' ? undefined : dateRange.value[0],
       datePreset.value === 'all' ? undefined : dateRange.value[1],
+      page,
+      pageSize,
     )
-    if (version === evidenceVersion) evidenceItems.value = result.evidence
+    if (version === evidenceVersion) {
+      evidenceItems.value = result.evidence.results
+      evidenceTotal.value = result.evidence.count
+      evidenceTotalPages.value = result.evidence.total_pages
+    }
   } catch (reason) {
     if (version === evidenceVersion) {
       evidenceError.value = reason instanceof Error ? reason.message : '通信问题证据加载失败'
       evidenceItems.value = []
+      evidenceTotal.value = 0
+      evidenceTotalPages.value = 0
     }
   } finally {
     if (version === evidenceVersion) evidenceLoading.value = false
@@ -106,7 +120,13 @@ const products = ref<Array<{ id: number; name: string }>>([])
 let requestVersion = 0
 function selectCategory(code: string) {
   selected.value = code
-  void loadEvidence()
+  void loadEvidence(1, evidencePageSize.value)
+}
+function changeEvidencePage(page: number) {
+  void loadEvidence(page, evidencePageSize.value)
+}
+function changeEvidencePageSize(pageSize: number) {
+  void loadEvidence(1, pageSize)
 }
 async function changeProduct(value: number | undefined) {
   productId.value = value || undefined
@@ -169,15 +189,20 @@ async function load() {
       undefined,
       datePreset.value === 'all' ? undefined : dateRange.value[0],
       datePreset.value === 'all' ? undefined : dateRange.value[1],
+      1,
+      evidencePageSize.value,
     )
     if (version === requestVersion) {
       data.value = response
+      evidencePage.value = 1
       if (!selected.value) {
         ++evidenceVersion
-        evidenceItems.value = response.evidence
+        evidenceItems.value = response.evidence.results
+        evidenceTotal.value = response.evidence.count
+        evidenceTotalPages.value = response.evidence.total_pages
         evidenceLoading.value = false
       } else {
-        void loadEvidence()
+        void loadEvidence(1, evidencePageSize.value)
       }
     }
   } catch (reason) {
@@ -380,6 +405,19 @@ onMounted(async () => {
           rel="noopener noreferrer"
           >查看原帖</a
         >
+      </div>
+      <div v-if="evidenceTotal" class="communication-pagination">
+        <span>共 {{ evidenceTotal }} 条证据</span>
+        <el-pagination
+          :current-page="evidencePage"
+          :page-size="evidencePageSize"
+          :page-sizes="[20, 50, 100]"
+          :total="evidenceTotal"
+          layout="total, sizes, prev, pager, next, jumper"
+          background
+          @current-change="changeEvidencePage"
+          @size-change="changeEvidencePageSize"
+        />
       </div>
     </section>
   </div>
