@@ -494,7 +494,12 @@ export const getStructuredBatchFailures = async (
 ): Promise<PaginatedResponse<StructuredFailure>> =>
   (
     await apiClient.get<PaginatedResponse<StructuredFailure>>('/structured-runs/', {
-      params: { batch: batchId, status: 'FAILED', is_current: true, page_size: 100 },
+      params: {
+        batch: batchId,
+        status: 'FAILED',
+        is_current: true,
+        page_size: 100,
+      },
       timeout: 30_000,
     })
   ).data
