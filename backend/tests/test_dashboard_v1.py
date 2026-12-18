@@ -258,6 +258,72 @@ def test_comparison_uses_analyzed_denominator_and_marks_small_samples(
 
 
 @pytest.mark.django_db
+def test_comparison_returns_selected_child_topics_and_all_issue_rows(
+    api_client: APIClient,
+    product: Product,
+    second_product: Product,
+    source: DataSource,
+    source_target: SourceTarget,
+) -> None:
+    review = create_issue(product=product, source=source, target=source_target, external_id="comparison-many-topics")
+    analysis = review.structured_analyses.get()
+    for topic_code in (
+        "NET.CALL",
+        "NET.ELEVATOR",
+        "NET.BASEMENT",
+        "NET.METRO",
+        "NET.WEAK_SIGNAL",
+        "NET.DATA_INTERRUPTION",
+    ):
+        aspect = analysis.aspects.first()
+        assert aspect is not None
+        aspect.pk = None
+        aspect.topic_code = topic_code
+        aspect.save()
+
+    response = api_client.get(
+        "/api/v1/dashboard/comparison/",
+        {
+            "left_product_id": str(product.id),
+            "right_product_id": str(second_product.id),
+            "category": "NET",
+            "topics": "NET.CELLULAR,NET.CALL",
+        },
+    )
+
+    assert response.status_code == 200
+    assert [item["code"] for item in response.data["topic_comparisons"]] == [
+        "NET.CELLULAR",
+        "NET.CALL",
+    ]
+    assert [item["left"]["feedback_count"] for item in response.data["topic_comparisons"]] == [1, 1]
+    assert len(response.data["left"]["top_issues"]) == 2
+
+    unfiltered = api_client.get(
+        "/api/v1/dashboard/comparison/",
+        {"left_product_id": product.id, "right_product_id": second_product.id},
+    )
+    assert unfiltered.status_code == 200
+    assert len(unfiltered.data["left"]["top_issues"]) == 7
+
+
+@pytest.mark.django_db
+def test_comparison_rejects_topic_outside_selected_category(
+    api_client: APIClient, product: Product, second_product: Product
+) -> None:
+    response = api_client.get(
+        "/api/v1/dashboard/comparison/",
+        {
+            "left_product_id": str(product.id),
+            "right_product_id": str(second_product.id),
+            "category": "NET",
+            "topics": "BAT.BATTERY_LIFE",
+        },
+    )
+    assert response.status_code == 400
+
+
+@pytest.mark.django_db
 def test_category_drilldown_reports_distinct_parent_feedback_total(api_client, product, source, source_target):  # type: ignore[no-untyped-def]
     review = create_issue(product=product, source=source, target=source_target, external_id="multi-topic")
     analysis = review.structured_analyses.get()
@@ -428,7 +494,6 @@ def test_dashboard_visibility_is_independent_and_enforced(api_client, dashboard_
         == 200
     )
     assert client.get("/api/v1/dashboard/overview/").data["raw_feedback"] == 4
-
 
 
 @pytest.mark.django_db

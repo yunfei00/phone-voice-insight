@@ -3,10 +3,15 @@ import type { EChartsOption } from 'echarts'
 import { computed, onMounted, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 
-import { getDashboardComparison, getProducts } from '@/api'
+import { getDashboardComparison, getProducts, getTaxonomy } from '@/api'
 import DashboardFilters from '@/components/DashboardFilters.vue'
 import TechChart from '@/components/TechChart.vue'
-import type { DashboardComparison, DashboardFilters as FilterValues, Product } from '@/types/api'
+import type {
+  DashboardComparison,
+  DashboardFilters as FilterValues,
+  Product,
+  TaxonomyDefinition,
+} from '@/types/api'
 
 const router = useRouter()
 const route = useRoute()
@@ -46,6 +51,23 @@ const products = ref<Product[]>([])
 const leftId = ref<number>()
 const rightId = ref<number>()
 const data = ref<DashboardComparison>()
+const taxonomy = ref<TaxonomyDefinition>()
+const selectedCategory = ref('')
+const selectedTopics = ref<string[]>([])
+const topicOptions = computed(() =>
+  (taxonomy.value?.domains || [])
+    .filter((domain) => domain.enabled)
+    .flatMap((domain) =>
+      domain.children
+        .filter((topic) => topic.enabled)
+        .map((topic) => ({ ...topic, domainName: domain.name, domainCode: domain.tag_id })),
+    )
+    .filter((topic) => !selectedCategory.value || topic.domainCode === selectedCategory.value),
+)
+const chartRows = computed(() =>
+  selectedCategory.value ? data.value?.topic_comparisons || [] : data.value?.categories || [],
+)
+const chartHeight = computed(() => `${Math.max(420, chartRows.value.length * 58 + 90)}px`)
 const loading = ref(false)
 const error = ref('')
 const mode = ref<'count' | 'ratio'>('ratio')
@@ -78,7 +100,7 @@ const chartOption = computed<EChartsOption>(() => ({
   },
   yAxis: {
     type: 'category',
-    data: data.value?.categories.map((item) => item.name) || [],
+    data: chartRows.value.map((item) => item.name),
     axisLabel: { color: '#edf5ff' },
   },
   series: data.value
@@ -86,7 +108,7 @@ const chartOption = computed<EChartsOption>(() => ({
         {
           name: data.value.left.product_name,
           type: 'bar',
-          data: data.value.categories.map((item) =>
+          data: chartRows.value.map((item) =>
             mode.value === 'count'
               ? item.left.feedback_count
               : Number(((item.left.ratio || 0) * 100).toFixed(1)),
@@ -96,7 +118,7 @@ const chartOption = computed<EChartsOption>(() => ({
         {
           name: data.value.right.product_name,
           type: 'bar',
-          data: data.value.categories.map((item) =>
+          data: chartRows.value.map((item) =>
             mode.value === 'count'
               ? item.right.feedback_count
               : Number(((item.right.ratio || 0) * 100).toFixed(1)),
@@ -107,6 +129,14 @@ const chartOption = computed<EChartsOption>(() => ({
     : [],
 }))
 
+function changeCategory(value: string | undefined): void {
+  selectedCategory.value = value || ''
+  const domain = taxonomy.value?.domains.find((item) => item.tag_id === selectedCategory.value)
+  selectedTopics.value =
+    domain?.children.filter((item) => item.enabled).map((item) => item.tag_id) || []
+  void load()
+}
+
 async function load(): Promise<void> {
   if (!leftId.value || !rightId.value || leftId.value === rightId.value) return
   loading.value = true
@@ -116,6 +146,8 @@ async function load(): Promise<void> {
       ...filters.value,
       left_product_id: leftId.value,
       right_product_id: rightId.value,
+      category: selectedCategory.value || undefined,
+      topics: selectedCategory.value ? selectedTopics.value.join(',') : undefined,
     })
     await router.replace({
       query: {
@@ -124,6 +156,8 @@ async function load(): Promise<void> {
         source_id: filters.value.source_id,
         start_date: filters.value.start_date,
         end_date: filters.value.end_date,
+        category: selectedCategory.value || undefined,
+        topics: selectedCategory.value ? selectedTopics.value.join(',') : undefined,
       },
     })
   } catch (reason) {
@@ -134,9 +168,23 @@ async function load(): Promise<void> {
 }
 
 onMounted(async () => {
-  products.value = (
-    await getProducts({ page_size: 100, is_active: true, show_in_dashboard: true })
-  ).results
+  const [productResponse, taxonomyResponse] = await Promise.all([
+    getProducts({ page_size: 100, is_active: true, show_in_dashboard: true }),
+    getTaxonomy(),
+  ])
+  products.value = productResponse.results
+  taxonomy.value = taxonomyResponse
+  const requestedCategory = typeof route.query.category === 'string' ? route.query.category : ''
+  if (taxonomyResponse.domains.some((item) => item.enabled && item.tag_id === requestedCategory)) {
+    selectedCategory.value = requestedCategory
+    const domain = taxonomyResponse.domains.find((item) => item.tag_id === requestedCategory)
+    const availableTopics =
+      domain?.children.filter((item) => item.enabled).map((item) => item.tag_id) || []
+    selectedTopics.value =
+      typeof route.query.topics === 'string'
+        ? route.query.topics.split(',').filter((code) => availableTopics.includes(code))
+        : availableTopics
+  }
   const requestedLeft = Number(route.query.left_product_id)
   const requestedRight = Number(route.query.right_product_id)
   leftId.value = products.value.some((item) => item.id === requestedLeft)
@@ -182,6 +230,41 @@ onMounted(async () => {
         /></el-select>
       </div>
       <DashboardFilters v-model="filters" compact :show-product="false" @change="changeFilters" />
+      <div class="taxonomy-filters">
+        <el-select
+          v-model="selectedCategory"
+          placeholder="选择一级分类"
+          clearable
+          @change="changeCategory"
+        >
+          <el-option
+            v-for="domain in taxonomy?.domains.filter((item) => item.enabled) || []"
+            :key="domain.tag_id"
+            :label="domain.name"
+            :value="domain.tag_id"
+          />
+        </el-select>
+        <el-select
+          v-model="selectedTopics"
+          multiple
+          collapse-tags
+          collapse-tags-tooltip
+          clearable
+          :disabled="!selectedCategory"
+          placeholder="选择二级分类（默认全部）"
+          @change="load"
+        >
+          <el-option
+            v-for="topic in topicOptions"
+            :key="topic.tag_id"
+            :label="topic.name"
+            :value="topic.tag_id"
+          />
+        </el-select>
+        <span v-if="selectedCategory" class="filter-hint">
+          {{ selectedTopics.length }} / {{ topicOptions.length }} 个二级分类
+        </span>
+      </div>
     </section>
     <el-alert v-if="error" :title="error" type="error" show-icon :closable="false" />
     <el-alert
@@ -222,8 +305,14 @@ onMounted(async () => {
     <section class="tech-panel chart-section">
       <div class="panel-heading">
         <div>
-          <h2>关键体验问题对比</h2>
-          <p>比例分母为各产品已完成分析的有效用户反馈；与顶部问题率分母不同</p>
+          <h2>
+            {{
+              selectedCategory
+                ? `${taxonomy?.domains.find((item) => item.tag_id === selectedCategory)?.name || '分类'} · 二级体验问题对比`
+                : '一级分类整体对比'
+            }}
+          </h2>
+          <p>展示所选分类下全部二级项；比例分母为各产品已完成分析的有效用户反馈</p>
         </div>
         <el-radio-group v-model="mode" size="small"
           ><el-radio-button value="count">数量</el-radio-button
@@ -233,13 +322,13 @@ onMounted(async () => {
       <TechChart
         :option="chartOption"
         :loading="loading"
-        :empty="!data?.categories.length"
-        height="390px"
+        :empty="!chartRows.length"
+        :height="chartHeight"
       />
     </section>
     <section v-if="data" class="side-grid issue-grid">
       <article v-for="side in [data.left, data.right]" :key="side.product_id" class="tech-panel">
-        <h2>{{ side.product_name }} · TOP 5</h2>
+        <h2>{{ side.product_name }} · 全部体验问题</h2>
         <button
           v-for="issue in side.top_issues"
           :key="issue.id"
@@ -289,6 +378,22 @@ onMounted(async () => {
   justify-content: space-between;
   gap: 14px;
 }
+.compare-filters {
+  flex-wrap: wrap;
+}
+.taxonomy-filters {
+  display: grid;
+  grid-template-columns: minmax(180px, 240px) minmax(260px, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  flex-basis: 100%;
+}
+.filter-hint {
+  color: var(--pvi-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
 .product-selectors .el-select {
   width: 190px;
 }
@@ -302,12 +407,15 @@ onMounted(async () => {
 .side-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 16px;
-  margin: 16px 0;
+  gap: 20px;
+  margin: 22px 0 28px;
 }
 .product-side h2,
 .issue-grid h2 {
-  margin: 0 0 18px;
+  margin: 0 0 22px;
+}
+.product-side {
+  min-height: 158px;
 }
 .side-metrics {
   display: grid;
@@ -338,7 +446,7 @@ onMounted(async () => {
   color: var(--pvi-muted);
 }
 .chart-section {
-  margin-top: 16px;
+  margin-top: 24px;
 }
 .panel-heading h2 {
   margin: 0;
@@ -352,8 +460,9 @@ onMounted(async () => {
   width: 100%;
   display: grid;
   grid-template-columns: 1fr auto auto;
-  gap: 12px;
-  padding: 12px 4px;
+  gap: 16px;
+  padding: 17px 8px;
+  line-height: 1.6;
   color: inherit;
   text-align: left;
   background: transparent;
@@ -371,6 +480,9 @@ onMounted(async () => {
   .compare-filters {
     align-items: stretch;
     flex-direction: column;
+  }
+  .taxonomy-filters {
+    grid-template-columns: 1fr;
   }
   .side-metrics {
     grid-template-columns: repeat(2, 1fr);

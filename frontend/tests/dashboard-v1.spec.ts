@@ -26,6 +26,7 @@ import OperationsView from '@/views/OperationsView.vue'
 const push = vi.fn()
 const replace = vi.fn()
 vi.mock('vue-router', () => ({
+  onBeforeRouteLeave: vi.fn(),
   useRoute: () => ({ query: {} }),
   useRouter: () => ({ push, replace }),
 }))
@@ -207,6 +208,8 @@ describe('V1 Dashboard pages', () => {
       reliable: true,
       reliability_message: null,
       categories: [],
+      selected_category: null,
+      topic_comparisons: [],
     }
     vi.mocked(getDashboardComparison).mockResolvedValue(comparison)
     const report = {

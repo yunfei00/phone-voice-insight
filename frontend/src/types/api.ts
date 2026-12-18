@@ -887,6 +887,13 @@ export interface DashboardComparison {
     left: DashboardCategory
     right: DashboardCategory
   }>
+  selected_category: { code: string; name: string } | null
+  topic_comparisons: Array<{
+    code: string
+    name: string
+    left: DashboardCategory
+    right: DashboardCategory
+  }>
 }
 
 export interface DashboardEvidence {

@@ -94,10 +94,9 @@ export const getDashboardMetricEvidence = async (
   params: DashboardFilters & { page?: number; page_size?: number },
 ): Promise<DashboardMetricEvidence> =>
   (
-    await apiClient.get<DashboardMetricEvidence>(
-      `/dashboard/metrics/${metric}/evidence/`,
-      { params },
-    )
+    await apiClient.get<DashboardMetricEvidence>(`/dashboard/metrics/${metric}/evidence/`, {
+      params,
+    })
   ).data
 
 export interface DashboardPreference {
@@ -866,7 +865,12 @@ export const getDashboardProducts = async (
     .data.results
 
 export const getDashboardComparison = async (
-  params: DashboardFilters & { left_product_id?: number; right_product_id?: number },
+  params: DashboardFilters & {
+    left_product_id?: number
+    right_product_id?: number
+    category?: string
+    topics?: string
+  },
 ): Promise<DashboardComparison> =>
   (await apiClient.get<DashboardComparison>('/dashboard/comparison/', { params })).data
 
@@ -880,7 +884,12 @@ export const getDashboardIssues = async (
     page_size?: number
   } = {},
 ): Promise<PaginatedResponse<DashboardIssue> & { feedback_total?: number }> =>
-  (await apiClient.get<PaginatedResponse<DashboardIssue> & { feedback_total?: number }>('/dashboard/issues/', { params })).data
+  (
+    await apiClient.get<PaginatedResponse<DashboardIssue> & { feedback_total?: number }>(
+      '/dashboard/issues/',
+      { params },
+    )
+  ).data
 
 export const getDashboardIssue = async (
   id: string,

@@ -140,6 +140,9 @@ def issue_aspects(params: Mapping[str, Any]) -> QuerySet[OpinionAspect]:
         queryset = queryset.filter(aspect_code=str(category))
     if topic := params.get("topic"):
         queryset = queryset.filter(topic_code=str(topic))
+    if "topics" in params:
+        topic_codes = [item.strip() for item in str(params.get("topics") or "").split(",") if item.strip()]
+        queryset = queryset.filter(topic_code__in=topic_codes)
     if severity := params.get("severity"):
         queryset = queryset.filter(severity=str(severity))
     search = str(params.get("search") or "").strip()
@@ -344,7 +347,7 @@ def categories(params: Mapping[str, Any]) -> list[dict[str, Any]]:
         issue_aspects(params)
         .values("aspect_code")
         .annotate(feedback_count=Count("analysis__content_id", distinct=True))
-        .order_by("-feedback_count")[:10]
+        .order_by("-feedback_count")
     )
     return [
         {
@@ -431,11 +434,36 @@ def comparison(params: Mapping[str, Any]) -> dict[str, Any]:
 
     sides = []
     category_maps: dict[int, dict[str, dict[str, Any]]] = {}
+    topic_maps: dict[int, dict[str, dict[str, Any]]] = {}
+    selected_domain = str(params.get("category") or "").strip()
+    selected_topic_codes: list[str] = []
+    selected_domain_name = ""
+    if selected_domain:
+        taxonomy = load_taxonomy()
+        domain = next(
+            (item for item in taxonomy.domains if item.enabled and item.tag_id == selected_domain),
+            None,
+        )
+        if domain is None:
+            raise ValueError("一级分类不存在或已停用")
+        enabled_children = [child for child in domain.children if child.enabled]
+        allowed_codes = {child.tag_id for child in enabled_children}
+        if "topics" in params:
+            selected_topic_codes = [item.strip() for item in str(params.get("topics") or "").split(",") if item.strip()]
+            if any(code not in allowed_codes for code in selected_topic_codes):
+                raise ValueError("二级分类必须属于所选一级分类")
+        else:
+            selected_topic_codes = [child.tag_id for child in enabled_children]
+        selected_domain_name = domain.name
+
     for product_id in (left_id, right_id):
         scoped = dict(params)
         scoped["product_id"] = product_id
+        # Summary metrics remain product-wide; the category selection only scopes
+        # the detailed issue list and child-topic comparison below.
+        summary_scope = {key: value for key, value in scoped.items() if key not in {"category", "topic", "topics"}}
         product = Product.objects.get(pk=product_id)
-        data = overview(scoped)
+        data = overview(summary_scope)
         denominator = data["ai_analyzed"]
         sides.append(
             {
@@ -445,12 +473,51 @@ def comparison(params: Mapping[str, Any]) -> dict[str, Any]:
                 "negative_ratio": round(data["explicit_issue_feedback"] / denominator, 4) if denominator else None,
                 "ratio_denominator": denominator,
                 "sample_sufficient": denominator >= settings.DASHBOARD_COMPARISON_MIN_SAMPLE,
-                "top_issues": issue_rows(scoped)[:5],
+                "top_issues": issue_rows(scoped),
             }
         )
-        category_maps[product_id] = {row["code"]: row for row in categories(scoped)}
+        category_maps[product_id] = {row["code"]: row for row in categories(summary_scope)}
+        if selected_domain:
+            topic_scope = dict(summary_scope)
+            topic_rows = (
+                issue_aspects(topic_scope)
+                .filter(aspect_code=selected_domain, topic_code__in=selected_topic_codes)
+                .values("topic_code")
+                .annotate(feedback_count=Count("analysis__content_id", distinct=True))
+            )
+            topic_counts = {row["topic_code"]: row["feedback_count"] for row in topic_rows}
+            topic_maps[product_id] = {
+                code: {
+                    "feedback_count": topic_counts.get(code, 0),
+                    "analyzed_denominator": denominator,
+                    "ratio": round(topic_counts.get(code, 0) / denominator, 4) if denominator else None,
+                }
+                for code in selected_topic_codes
+            }
+
     domain_labels, _ = taxonomy_labels()
     codes = sorted(set(category_maps[left_id]) | set(category_maps[right_id]))
+    topic_comparisons = []
+    if selected_domain:
+        taxonomy = load_taxonomy()
+        domain = next(item for item in taxonomy.domains if item.enabled and item.tag_id == selected_domain)
+        child_by_code = {child.tag_id: child for child in domain.children if child.enabled}
+        for code in selected_topic_codes:
+            child = child_by_code[code]
+            topic_comparisons.append(
+                {
+                    "code": code,
+                    "name": child.name,
+                    "left": topic_maps[left_id].get(
+                        code,
+                        {"feedback_count": 0, "analyzed_denominator": sides[0]["ai_analyzed"], "ratio": None},
+                    ),
+                    "right": topic_maps[right_id].get(
+                        code,
+                        {"feedback_count": 0, "analyzed_denominator": sides[1]["ai_analyzed"], "ratio": None},
+                    ),
+                }
+            )
     return {
         "left": sides[0],
         "right": sides[1],
@@ -465,11 +532,17 @@ def comparison(params: Mapping[str, Any]) -> dict[str, Any]:
             {
                 "code": code,
                 "name": domain_labels.get(code, code),
-                "left": category_maps[left_id].get(code, {"feedback_count": 0, "ratio": None}),
-                "right": category_maps[right_id].get(code, {"feedback_count": 0, "ratio": None}),
+                "left": category_maps[left_id].get(
+                    code, {"feedback_count": 0, "analyzed_denominator": sides[0]["ai_analyzed"], "ratio": None}
+                ),
+                "right": category_maps[right_id].get(
+                    code, {"feedback_count": 0, "analyzed_denominator": sides[1]["ai_analyzed"], "ratio": None}
+                ),
             }
             for code in codes
         ],
+        "selected_category": {"code": selected_domain, "name": selected_domain_name} if selected_domain else None,
+        "topic_comparisons": topic_comparisons,
     }
 
 
