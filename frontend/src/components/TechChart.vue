@@ -64,9 +64,14 @@ onBeforeUnmount(() => {
 </template>
 
 <style scoped>
-.tech-chart-wrap,
+.tech-chart-wrap {
+  width: 100%;
+  min-height: 220px;
+}
+
 .tech-chart {
   width: 100%;
+  height: 100%;
   min-height: 220px;
 }
 
