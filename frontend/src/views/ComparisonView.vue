@@ -129,6 +129,13 @@ const chartOption = computed<EChartsOption>(() => ({
     : [],
 }))
 
+function changeCategory(value: string): void {
+  selectedCategory.value = value
+  const domain = taxonomy.value?.domains.find((item) => item.tag_id === value)
+  selectedTopics.value = domain?.children.filter((item) => item.enabled).map((item) => item.tag_id) || []
+  void load()
+}
+
 async function load(): Promise<void> {
   if (!leftId.value || !rightId.value || leftId.value === rightId.value) return
   loading.value = true
@@ -166,6 +173,16 @@ onMounted(async () => {
   ])
   products.value = productResponse.results
   taxonomy.value = taxonomyResponse
+  const requestedCategory = typeof route.query.category === 'string' ? route.query.category : ''
+  if (taxonomyResponse.domains.some((item) => item.enabled && item.tag_id === requestedCategory)) {
+    selectedCategory.value = requestedCategory
+    const domain = taxonomyResponse.domains.find((item) => item.tag_id === requestedCategory)
+    const availableTopics = domain?.children.filter((item) => item.enabled).map((item) => item.tag_id) || []
+    selectedTopics.value =
+      typeof route.query.topics === 'string'
+        ? route.query.topics.split(',').filter((code) => availableTopics.includes(code))
+        : availableTopics
+  }
   const requestedLeft = Number(route.query.left_product_id)
   const requestedRight = Number(route.query.right_product_id)
   leftId.value = products.value.some((item) => item.id === requestedLeft)
@@ -216,13 +233,7 @@ onMounted(async () => {
           v-model="selectedCategory"
           placeholder="选择一级分类"
           clearable
-          @change="
-            selectedTopics =
-              taxonomy?.domains.find((item) => item.tag_id === selectedCategory)?.children
-                .filter((item) => item.enabled)
-                .map((item) => item.tag_id) || []
-            load()
-          "
+          @change="changeCategory"
         >
           <el-option
             v-for="domain in taxonomy?.domains.filter((item) => item.enabled) || []"
@@ -365,6 +376,7 @@ onMounted(async () => {
   align-items: center;
   gap: 12px;
   width: 100%;
+  flex-basis: 100%;
 }
 .filter-hint {
   color: var(--pvi-muted);
