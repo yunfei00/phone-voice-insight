@@ -299,7 +299,14 @@ def test_comparison_returns_selected_child_topics_and_all_issue_rows(
         "NET.CALL",
     ]
     assert [item["left"]["feedback_count"] for item in response.data["topic_comparisons"]] == [1, 1]
-    assert len(response.data["left"]["top_issues"]) == 7
+    assert len(response.data["left"]["top_issues"]) == 2
+
+    unfiltered = api_client.get(
+        "/api/v1/dashboard/comparison/",
+        {"left_product_id": product.id, "right_product_id": second_product.id},
+    )
+    assert unfiltered.status_code == 200
+    assert len(unfiltered.data["left"]["top_issues"]) == 7
 
 
 @pytest.mark.django_db
