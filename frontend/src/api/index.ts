@@ -94,9 +94,10 @@ export const getDashboardMetricEvidence = async (
   params: DashboardFilters & { page?: number; page_size?: number },
 ): Promise<DashboardMetricEvidence> =>
   (
-    await apiClient.get<DashboardMetricEvidence>(`/dashboard/metrics/${metric}/evidence/`, {
-      params,
-    })
+    await apiClient.get<DashboardMetricEvidence>(
+      `/dashboard/metrics/${metric}/evidence/`,
+      { params },
+    )
   ).data
 
 export interface DashboardPreference {
