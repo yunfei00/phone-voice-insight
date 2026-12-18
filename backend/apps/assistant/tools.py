@@ -419,7 +419,6 @@ def tool_specs() -> list[dict[str, Any]]:
     ]
 
 
-
 def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
     """Build a versioned chart contract from trusted business-tool results."""
     meta = result.get("meta") if isinstance(result.get("meta"), dict) else {}
