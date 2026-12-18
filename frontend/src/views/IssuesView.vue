@@ -37,6 +37,7 @@ const domains = ref<TaxonomyTag[]>([])
 const entries = ref<SourceTarget[]>([])
 const rows = ref<DashboardIssue[]>([])
 const total = ref(0)
+const feedbackTotal = ref<number | null>(null)
 const page = ref(1)
 const loading = ref(false)
 const error = ref('')
@@ -89,6 +90,7 @@ async function load(persistPreference = true): Promise<void> {
     })
     rows.value = data.results
     total.value = data.count
+    feedbackTotal.value = data.feedback_total ?? null
     await router.replace({
       query: {
         ...filters.value,
@@ -98,6 +100,7 @@ async function load(persistPreference = true): Promise<void> {
     })
   } catch (reason) {
     error.value = reason instanceof Error ? reason.message : '问题列表加载失败'
+    feedbackTotal.value = null
   } finally {
     loading.value = false
   }
@@ -212,6 +215,13 @@ onMounted(async () => {
       </div>
     </section>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
+    <section v-if="category && feedbackTotal !== null" class="tech-panel category-summary">
+      <div>
+        <span>一级分类「{{ categoryLabel(category) }}」关联反馈</span>
+        <strong>{{ feedbackTotal }}</strong>
+      </div>
+      <small>按独立原始反馈去重统计；下方二级问题按标签分别统计，同一条反馈命中多个标签时会在多个标签中出现，因此二级标签条数之和可能大于一级分类总数。</small>
+    </section>
     <section class="tech-panel issue-table" v-loading="loading">
       <el-table :data="rows" empty-text="当前筛选范围暂无明确问题"
         ><el-table-column prop="name" label="问题名称" min-width="170" /><el-table-column
@@ -321,6 +331,28 @@ onMounted(async () => {
   display: grid;
   grid-template-columns: 150px 150px 150px minmax(220px, 1fr) auto;
   gap: 10px;
+}
+.category-summary {
+  display: grid;
+  gap: 8px;
+  margin-bottom: 16px;
+}
+.category-summary > div {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+.category-summary span,
+.category-summary small {
+  color: var(--pvi-muted);
+}
+.category-summary strong {
+  color: var(--pvi-green);
+  font-size: 28px;
+}
+.category-summary small {
+  line-height: 1.6;
 }
 .issue-table :deep(.el-table) {
   --el-table-bg-color: transparent;

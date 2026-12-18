@@ -494,7 +494,7 @@ export const getStructuredBatchFailures = async (
 ): Promise<PaginatedResponse<StructuredFailure>> =>
   (
     await apiClient.get<PaginatedResponse<StructuredFailure>>('/structured-runs/', {
-      params: { batch: batchId, status: 'FAILED', page_size: 100 },
+      params: { batch: batchId, status: 'FAILED', is_current: true, page_size: 100 },
       timeout: 30_000,
     })
   ).data
@@ -595,6 +595,7 @@ export const createStructuredBatch = async (payload: {
   max_concurrency: number
   requests_per_minute: number
   token_limit?: number
+  force_reclassify?: boolean
   cost_budget?: number
 }): Promise<{
   batch: StructuredBatch | null
@@ -872,8 +873,8 @@ export const getDashboardIssues = async (
     page?: number
     page_size?: number
   } = {},
-): Promise<PaginatedResponse<DashboardIssue>> =>
-  (await apiClient.get<PaginatedResponse<DashboardIssue>>('/dashboard/issues/', { params })).data
+): Promise<PaginatedResponse<DashboardIssue> & { feedback_total?: number }> =>
+  (await apiClient.get<PaginatedResponse<DashboardIssue> & { feedback_total?: number }>('/dashboard/issues/', { params })).data
 
 export const getDashboardIssue = async (
   id: string,

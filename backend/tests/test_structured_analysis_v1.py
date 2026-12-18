@@ -165,6 +165,71 @@ def test_duplicate_analysis_is_idempotent(review):  # type: ignore[no-untyped-de
     assert AnalysisRun.objects.count() == 1
 
 
+def test_structured_batch_create_accepts_unlimited_token_limit_and_force_reclassify() -> None:
+    from apps.analysis.structured_serializers import StructuredBatchCreateSerializer
+
+    serializer = StructuredBatchCreateSerializer(
+        data={
+            "product_id": 1,
+            "max_items": 20,
+            "dry_run": True,
+            "force_reclassify": True,
+        }
+    )
+
+    assert serializer.is_valid(), serializer.errors
+    assert "token_limit" not in serializer.validated_data
+    assert serializer.validated_data["force_reclassify"] is True
+
+
+@pytest.mark.django_db
+def test_structured_failure_list_can_filter_to_current_runs(api_client, review):  # type: ignore[no-untyped-def]
+    user = get_user_model().objects.get(username="test-admin")
+    batch = AnalysisBatch.objects.create(
+        created_by=user,
+        product=review.product,
+        source=review.source,
+        corpus_version="structured-v1",
+        provider="fake",
+        model_name="fake-v1",
+        prompt_version="structured_analysis_v1",
+        requested_count=1,
+        dry_run=False,
+    )
+    historical = AnalysisRun.objects.create(
+        content=review,
+        batch=batch,
+        status=StructuredRunStatus.FAILED,
+        provider="fake",
+        model="fake-v1",
+        input_hash="a" * 64,
+        configuration_hash="b" * 64,
+        is_current=False,
+        error_code="OLD_FAILURE",
+    )
+    current = AnalysisRun.objects.create(
+        content=review,
+        batch=batch,
+        status=StructuredRunStatus.FAILED,
+        provider="fake",
+        model="fake-v1",
+        input_hash="c" * 64,
+        configuration_hash="d" * 64,
+        is_current=True,
+        error_code="CURRENT_FAILURE",
+    )
+
+    response = api_client.get(
+        "/api/v1/structured-runs/",
+        {"batch": batch.pk, "status": "FAILED", "is_current": "true", "page_size": 100},
+    )
+
+    assert response.status_code == 200
+    assert response.data["count"] == 1
+    assert [row["id"] for row in response.data["results"]] == [current.pk]
+    assert historical.pk not in [row["id"] for row in response.data["results"]]
+
+
 @pytest.mark.django_db
 def test_force_reanalysis_preserves_history(review):  # type: ignore[no-untyped-def]
     provider = StructuredProvider()

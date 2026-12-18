@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import StructuredModelPoolStatus from '@/components/StructuredModelPoolStatus.vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
 import {
   cancelStructuredBatch,
   deleteStructuredBatch,
@@ -69,8 +69,21 @@ const form = reactive({
   dry_run: false,
   max_concurrency: 1,
   requests_per_minute: 10,
-  token_limit: 50000,
+  token_limit: undefined as number | undefined,
+  force_reclassify: false,
   cost_budget: 1,
+})
+const tokenLimitInput = computed({
+  get: () => (form.token_limit == null ? '' : String(form.token_limit)),
+  set: (value: string | number) => {
+    const raw = String(value ?? '').trim()
+    if (!raw) {
+      form.token_limit = undefined
+      return
+    }
+    const parsed = Number(raw)
+    form.token_limit = Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : undefined
+  },
 })
 function taskDescription(row: StructuredBatch): string {
   const processed = row.success_count + row.failed_count + row.skipped_count
@@ -387,9 +400,21 @@ onUnmounted(() => {
         <label
           >每分钟请求上限 <el-input-number v-model="form.requests_per_minute" :min="1" :max="120"
         /></label>
-        <label
-          >Token 上限 <el-input-number v-model="form.token_limit" :min="1" :step="10000"
-        /></label>
+        <label>
+          Token 上限
+          <el-input
+            v-model="tokenLimitInput"
+            type="number"
+            min="1"
+            step="10000"
+            clearable
+            placeholder="留空表示不限"
+          />
+        </label>
+        <el-checkbox v-model="form.force_reclassify">
+          Force Reclassify（强制重新分类已完成内容）
+        </el-checkbox>
+        <p>勾选后会重新分析已有成功记录，旧分析结果仍保留为历史记录。</p>
         <label
           >预算上限（元）
           <el-input-number v-model="form.cost_budget" :min="0" :precision="2" :step="1"
