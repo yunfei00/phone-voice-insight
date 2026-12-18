@@ -414,7 +414,7 @@ def get_category_trends(value: CategoryTrendsInput) -> dict[str, Any]:
                 "end_date": end_day,
                 "sample_size": sum(totals.get(code, 0) for code in selected),
                 "data_cutoff": timezone.now(),
-                "scope_note": "按日统计最终有效语料中的负面问题反馈；仅展示所选周期累计量最高的分类。",
+                "scope_note": "按日统计最终有效语料中的负面问题反馈, 仅展示所选周期累计量最高的分类。",
             },
         }
     )
@@ -452,7 +452,7 @@ def get_sentiment_trends(value: SentimentTrendsInput) -> dict[str, Any]:
                 "end_date": end_day,
                 "sample_size": sum(sum(item["data"]) for item in series),
                 "data_cutoff": timezone.now(),
-                "scope_note": "按日统计最终有效 AI 分析语料的整体情感，每条反馈按其整体情感计数一次。",
+                "scope_note": "按日统计最终有效 AI 分析语料的整体情感, 每条反馈按其整体情感计数一次。",
             },
         }
     )
@@ -583,7 +583,7 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
                         "chart_id": "top-issues",
                         "chart_type": "horizontal_bar",
                         "title": "TOP 问题排名",
-                        "description": "按明确问题反馈量排序，最多展示前十项",
+                        "description": "按明确问题反馈量排序, 最多展示前十项",
                         "x_axis": {
                             "type": "category",
                             "name": "问题",
