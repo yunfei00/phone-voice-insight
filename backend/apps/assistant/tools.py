@@ -451,7 +451,7 @@ def get_sentiment_trends(value: SentimentTrendsInput) -> dict[str, Any]:
             "meta": {
                 "start_date": start_day,
                 "end_date": end_day,
-                "sample_size": sum(sum(item["data"]) for item in series),
+                "sample_size": sum(int(row["count"]) for row in grouped),
                 "data_cutoff": timezone.now(),
                 "scope_note": "按日统计最终有效 AI 分析语料的整体情感, 每条反馈按其整体情感计数一次。",
             },
