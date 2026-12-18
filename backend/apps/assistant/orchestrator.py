@@ -501,6 +501,10 @@ class AssistantOrchestrator:
                 return "list_products", {}
         if any(marker in question for marker in ("证据", "原话", "原帖")) and "issue_id" in filters:
             return "get_issue_evidence", arguments
+        if any(marker in question for marker in ("分类趋势", "各分类趋势", "分类变化", "分类堆叠")):
+            return "get_category_trends", arguments
+        if any(marker in question for marker in ("情感趋势", "情感变化", "情绪趋势", "正面负面")):
+            return "get_sentiment_trends", arguments
         if any(marker in question for marker in ("趋势", "变化", "新增", "最近七天", "近7天")):
             return "get_issue_trends", arguments
         if any(

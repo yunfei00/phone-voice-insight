@@ -40,6 +40,8 @@ const activeConversation = computed(() =>
 )
 const quickQuestions = [
   '最近七天新增了哪些问题？',
+  '最近30天各一级分类的问题趋势如何？',
+  '最近30天用户情感变化趋势如何？',
   '哪些问题值得重点关注？',
   '给我总结荣耀 Power 的主要用户声音。',
   '荣耀 Power 和荣耀 Power2 哪个用户反馈更好？',
@@ -322,9 +324,10 @@ onMounted(loadBase)
                 v-for="(entry, index) in item.tool_result.results"
                 :key="index"
                 :result="entry.result"
+                @drilldown="useQuestion"
               />
             </template>
-            <AssistantToolResult v-else :result="item.tool_result || {}" />
+            <AssistantToolResult v-else :result="item.tool_result || {}" @drilldown="useQuestion" />
             <AssistantEvidence :items="item.evidence" />
             <small v-if="item.role === 'ASSISTANT' && item.model_name_snapshot"
               >{{ item.model_name_snapshot

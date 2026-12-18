@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 
 const chart = vi.hoisted(() => ({
   setOption: vi.fn(),
+  on: vi.fn(),
   resize: vi.fn(),
   dispose: vi.fn(),
 }))

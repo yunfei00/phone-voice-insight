@@ -3,10 +3,12 @@ import { computed } from 'vue'
 import AssistantChart, { type ChartSpec } from '@/components/assistant/AssistantChart.vue'
 
 const props = defineProps<{ result: Record<string, unknown> }>()
+const emit = defineEmits<{ drilldown: [question: string] }>()
 
 type Row = Record<string, unknown>
 
 const chart = computed(() => props.result.chart as ChartSpec | undefined)
+const additionalCharts = computed(() => chart.value?.additional_charts || [])
 const overview = computed<Row | null>(() => {
   const value = props.result.overview
   return value && typeof value === 'object' ? (value as Row) : null
@@ -36,6 +38,10 @@ const dateRange = computed(() =>
     : '',
 )
 
+function drilldown(payload: { chartTitle: string; name: string; value: number | string }) {
+  emit('drilldown', `请进一步分析图表“${payload.chartTitle}”中的“${payload.name}”（数值：${payload.value}），查看相关问题及原始证据。`)
+}
+
 function productMetric(row: Row, name: string): unknown {
   const value = row.overview
   return value && typeof value === 'object' ? (value as Row)[name] : undefined
@@ -44,7 +50,13 @@ function productMetric(row: Row, name: string): unknown {
 
 <template>
   <section v-if="hasResult" class="tool-result">
-    <AssistantChart v-if="chart" :spec="chart" />
+    <AssistantChart v-if="chart" :spec="chart" @drilldown="drilldown" />
+    <AssistantChart
+      v-for="item in additionalCharts"
+      :key="item.chart_id"
+      :spec="{ ...item, meta: chart?.meta }"
+      @drilldown="drilldown"
+    />
     <div v-if="overview" class="metric-grid">
       <div>
         <span>原始反馈</span><strong>{{ overview.raw_feedback ?? 0 }}</strong>
