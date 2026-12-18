@@ -919,14 +919,23 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
             .annotate(count=Count("analysis__content_id", distinct=True))
             .order_by("-count")
         )
-        raw_limit = request.query_params.get("limit", "30")
+        raw_page = request.query_params.get("page", "1")
+        raw_page_size = request.query_params.get("page_size", "20")
         try:
-            limit = min(max(int(raw_limit), 1), 100)
-        except ValueError:
-            return Response({"error_code": "INVALID_LIMIT"}, status=400)
+            page = int(raw_page)
+            page_size = int(raw_page_size)
+        except (TypeError, ValueError):
+            return Response({"error_code": "INVALID_PAGINATION"}, status=400)
+        if page < 1 or page_size < 1:
+            return Response({"error_code": "INVALID_PAGINATION"}, status=400)
+        page_size = min(page_size, 100)
+
         selected_topic = request.query_params.get("topic", "").strip()
         evidence_query = negatives.filter(topic_code=selected_topic) if selected_topic else negatives
-        evidence = list(
+        evidence_count = evidence_query.count()
+        total_pages = (evidence_count + page_size - 1) // page_size
+        offset = (page - 1) * page_size
+        evidence_results = list(
             evidence_query.select_related("analysis__content", "analysis__content__product")
             .order_by("-analysis__content__published_at", "-id")
             .values(
@@ -937,8 +946,17 @@ class StructuredAnalysisViewSet(ReadOnlyModelViewSet):
                 "severity",
                 "evidence_text",
                 "sentiment",
-            )[:limit]
+            )[offset : offset + page_size]
         )
+        evidence = {
+            "count": evidence_count,
+            "page": page,
+            "page_size": page_size,
+            "total_pages": total_pages,
+            "next": page + 1 if page < total_pages else None,
+            "previous": page - 1 if page > 1 and evidence_count else None,
+            "results": evidence_results,
+        }
         return Response(
             {
                 "disclaimer": "论坛反馈占比不等于真实设备故障率。仅统计已审核通过的当前有效结构化分析",
