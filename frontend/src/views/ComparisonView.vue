@@ -378,6 +378,7 @@ onMounted(async () => {
               path: '/issues',
               query: {
                 product_id: side.product_id,
+                category: issue.category,
                 search: issue.name,
                 source_id: filters.source_id,
                 start_date: filters.start_date,
