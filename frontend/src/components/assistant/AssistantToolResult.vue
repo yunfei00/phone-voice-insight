@@ -16,6 +16,8 @@ const overview = computed<Row | null>(() => {
 const products = computed<Row[]>(() =>
   Array.isArray(props.result.products) ? (props.result.products as Row[]) : [],
 )
+const catalogProducts = computed(() => products.value.filter((row) => !row.overview))
+const comparedProducts = computed(() => products.value.filter((row) => row.overview))
 const posts = computed<Row[]>(() =>
   Array.isArray(props.result.posts) ? (props.result.posts as Row[]) : [],
 )
@@ -23,11 +25,18 @@ const meta = computed<Row>(() =>
   props.result.meta && typeof props.result.meta === 'object' ? (props.result.meta as Row) : {},
 )
 
+const severeIssues = computed<Row[] | null>(() =>
+  meta.value.min_severity && Array.isArray(props.result.issues)
+    ? (props.result.issues as Row[])
+    : null,
+)
+
 const hasResult = computed(() =>
   [
     chart.value,
     overview.value,
     products.value.length,
+    severeIssues.value,
     posts.value.length,
     meta.value.scope_note,
   ].some(Boolean),
@@ -74,20 +83,60 @@ function productMetric(row: Row, name: string): unknown {
         <span>明确问题</span><strong>{{ overview.explicit_issue_feedback ?? 0 }}</strong>
       </div>
     </div>
-    <el-table v-if="products.length" :data="products" size="small" class="compare-table">
-      <el-table-column prop="product_name" label="产品" min-width="130" />
+    <el-table
+      v-if="catalogProducts.length"
+      :data="catalogProducts"
+      size="small"
+      class="compare-table"
+    >
+      <el-table-column label="产品" min-width="130">
+        <template #default="{ row }">{{ row.name ?? row.product_name ?? '—' }}</template>
+      </el-table-column>
+      <el-table-column label="品牌" min-width="90">
+        <template #default="{ row }">{{ row.brand__name ?? '—' }}</template>
+      </el-table-column>
+      <el-table-column label="帖子数" width="90">
+        <template #default="{ row }">{{ row.post_count ?? '—' }}</template>
+      </el-table-column>
+    </el-table>
+    <el-table
+      v-if="comparedProducts.length"
+      :data="comparedProducts"
+      size="small"
+      class="compare-table"
+    >
+      <el-table-column label="产品" min-width="130">
+        <template #default="{ row }">{{ row.product_name ?? row.name ?? '—' }}</template>
+      </el-table-column>
       <el-table-column label="有效反馈" width="90">
-        <template #default="{ row }">{{ productMetric(row, 'valid_feedback') ?? 0 }}</template>
+        <template #default="{ row }">{{ productMetric(row, 'valid_feedback') ?? '—' }}</template>
       </el-table-column>
       <el-table-column label="AI 已分析" width="90">
-        <template #default="{ row }">{{ productMetric(row, 'ai_analyzed') ?? 0 }}</template>
+        <template #default="{ row }">{{ productMetric(row, 'ai_analyzed') ?? '—' }}</template>
       </el-table-column>
       <el-table-column label="明确问题" width="90">
         <template #default="{ row }">{{
-          productMetric(row, 'explicit_issue_feedback') ?? 0
+          productMetric(row, 'explicit_issue_feedback') ?? '—'
         }}</template>
       </el-table-column>
     </el-table>
+    <template v-if="severeIssues">
+      <el-table v-if="severeIssues.length" :data="severeIssues" size="small" class="compare-table">
+        <el-table-column prop="name" label="问题" min-width="150" />
+        <el-table-column label="严重程度" width="90">
+          <template #default="{ row }">{{
+            row.severity === 'CRITICAL' ? '严重' : row.severity === 'HIGH' ? '高' : '—'
+          }}</template>
+        </el-table-column>
+        <el-table-column label="反馈数" width="90">
+          <template #default="{ row }">{{ row.feedback_count ?? '—' }}</template>
+        </el-table-column>
+      </el-table>
+      <p v-else class="scope">当前统计范围内暂无符合严重程度条件的问题反馈。</p>
+      <p v-if="Number(meta.total_issue_count) > severeIssues.length" class="scope">
+        共 {{ meta.total_issue_count }} 个问题，当前展示 {{ severeIssues.length }} 个。
+      </p>
+    </template>
     <div v-if="posts.length" class="retrieval-note">
       已检索 {{ posts.length }} 个真实帖子
       <span v-if="meta.vector_status"> · 向量检索：{{ meta.vector_status }}</span>

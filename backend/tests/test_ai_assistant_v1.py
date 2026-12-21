@@ -709,3 +709,93 @@ def test_all_failed_models_release_conversation_and_allow_retry(api_client: APIC
     )
     assert consume_sse(retry)[-1]["type"] == "done"
     cache.clear()
+
+
+@pytest.mark.parametrize("query", ["荣耀 Power2", "荣耀 Power 2", "荣耀ＰＯＷＥＲ２", "荣耀power 2"])
+def test_assistant_matches_full_power_model_not_prefix(product: Product, query: str) -> None:
+    from apps.assistant.orchestrator import _mentioned_product_ids
+
+    first = Product.objects.create(
+        brand=product.brand, name="荣耀 Power", normalized_name="HONOR_POWER", series="Power"
+    )
+    assert _mentioned_product_ids(f"最近60天{query}有哪些严重问题") == [product.id]
+    assert _mentioned_product_ids("荣耀 Power 有哪些问题") == [first.id]
+    assert set(_mentioned_product_ids(f"对比{query}和荣耀 Power")) == {product.id, first.id}
+    assert _mentioned_product_ids("荣耀 Power3 有哪些问题") == []
+
+
+@pytest.mark.parametrize(
+    "native_plan",
+    [None, ("list_products", {}), ("get_issue_trends", {"product_id": None, "all_time": True})],
+)
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_explicit_power2_severe_issues_and_trend(
+    api_client: APIClient, product: Product, source: DataSource, source_target: SourceTarget, native_plan: object
+) -> None:
+    cache.clear()
+    first = Product.objects.create(
+        brand=product.brand, name="荣耀 Power", normalized_name="HONOR_POWER", series="Power"
+    )
+    now = timezone.now()
+    for external_id, device, severity, age in (
+        ("high", product, "HIGH", 1),
+        ("critical", product, "CRITICAL", 2),
+        ("medium", product, "MEDIUM", 3),
+        ("old", product, "HIGH", 65),
+        ("power1", first, "HIGH", 1),
+    ):
+        review = create_issue(
+            product=device,
+            source=source,
+            target=source_target,
+            external_id=external_id,
+            published_at=now - timedelta(days=age),
+        )
+        OpinionAspect.objects.filter(analysis__content=review).update(severity=severity)
+    user = current_user(api_client)
+    conversation = create_conversation(user, create_profile(user))
+    with patch.object(AssistantProviderClient, "plan_with_tools", return_value=native_plan):
+        response = api_client.post(
+            f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+            {
+                "request_id": str(uuid.uuid4()),
+                "content": "最近 60 天荣耀 Power 2 有哪些严重问题捞出来，并给我画一个趋势图",
+            },
+            format="json",
+        )
+        events = consume_sse(response)
+    assert events[-1]["type"] == "done", events
+    message = conversation.messages.filter(role="ASSISTANT").get()
+    assert [entry["tool"] for entry in message.tool_trace] == ["get_issue_statistics", "get_issue_trends"]
+    for entry in message.tool_trace:
+        assert entry["arguments"]["product_id"] == product.id
+        assert entry["arguments"]["min_severity"] == "HIGH"
+        assert entry["arguments"]["start_date"] == (timezone.localdate() - timedelta(days=59)).isoformat()
+        assert entry["arguments"]["end_date"] == timezone.localdate().isoformat()
+    statistics, trends = [entry["result"] for entry in message.tool_result["results"]]
+    assert statistics["issues"][0]["feedback_count"] == 2
+    assert statistics["issues"][0]["severity"] == "CRITICAL"
+    assert statistics["categories"][0]["feedback_count"] == 2
+    assert trends["chart"]["title"] == "严重问题趋势"
+    assert len(trends["chart"]["x_axis"]["data"]) == 60
+    assert [series["name"] for series in trends["chart"]["series"]] == ["严重问题"]
+    assert sum(trends["chart"]["series"][0]["data"]) == 2
+    assert trends["meta"]["sample_size"] == 2
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_list_products_chat_uses_catalog_schema(api_client: APIClient, product: Product) -> None:
+    cache.clear()
+    user = current_user(api_client)
+    conversation = create_conversation(user, create_profile(user))
+    with patch.object(AssistantProviderClient, "plan_with_tools", return_value=("list_products", {})):
+        response = api_client.post(
+            f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+            {"request_id": str(uuid.uuid4()), "content": "有哪些产品"},
+            format="json",
+        )
+        assert consume_sse(response)[-1]["type"] == "done"
+    message = conversation.messages.filter(role="ASSISTANT").get()
+    assert product.name in message.content
+    assert "帖子数" in message.content
+    assert "已分析" not in message.content
