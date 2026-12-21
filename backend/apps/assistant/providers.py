@@ -283,11 +283,17 @@ def _fake_summary(messages: list[dict[str, Any]]) -> str:
             else "当前筛选范围暂无明确问题数据。"
         )
     elif "products" in data:
-        body = "产品对比：\n" + "\n".join(
-            f"- {item['product_name']}：已分析 {item['overview']['ai_analyzed']} 条，"
-            f"明确问题 {item['overview']['explicit_issue_feedback']} 条"
-            for item in data["products"]
-        )
+        products = data["products"]
+        if products and "overview" in products[0]:
+            body = "产品对比：\n" + "\n".join(
+                f"- {item['product_name']}：已分析 {item['overview']['ai_analyzed']} 条，"
+                f"明确问题 {item['overview']['explicit_issue_feedback']} 条"
+                for item in products
+            )
+        elif products:
+            body = "可查询产品：\n" + "\n".join(f"- {item['name']}：帖子数 {item['post_count']}" for item in products)
+        else:
+            body = "暂无匹配产品。"
     elif "posts" in data:
         body = f"找到 **{len(data['posts'])}** 个匹配帖子，已附上可追溯证据和匹配依据。"
     elif "feedback" in data:

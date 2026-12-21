@@ -145,6 +145,11 @@ def issue_aspects(params: Mapping[str, Any]) -> QuerySet[OpinionAspect]:
         queryset = queryset.filter(topic_code__in=topic_codes)
     if severity := params.get("severity"):
         queryset = queryset.filter(severity=str(severity))
+    if minimum := params.get("min_severity"):
+        if str(minimum) not in SEVERITY_RANK:
+            raise ValueError("无效的最低严重程度")
+        rank = SEVERITY_RANK[str(minimum)]
+        queryset = queryset.filter(severity__in=[name for name, value in SEVERITY_RANK.items() if value >= rank])
     search = str(params.get("search") or "").strip()
     if search:
         _, topics = taxonomy_labels()

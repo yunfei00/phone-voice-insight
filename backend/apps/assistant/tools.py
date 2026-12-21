@@ -54,6 +54,7 @@ class ProductOverviewInput(ToolInput):
 class IssueStatisticsInput(ToolInput):
     category: str | None = Field(default=None, max_length=80)
     severity: str | None = Field(default=None, max_length=20)
+    min_severity: Literal["HIGH", "CRITICAL"] | None = None
     limit: int = Field(default=10, ge=1, le=50)
 
 
@@ -74,6 +75,7 @@ class IssueEvidenceInput(ToolInput):
 
 class FeedbackTrendsInput(ToolInput):
     granularity: Literal["day"] = "day"
+    min_severity: Literal["HIGH", "CRITICAL"] | None = None
 
 
 class CategoryTrendsInput(ToolInput):
@@ -127,12 +129,12 @@ TOOL_DESCRIPTIONS = {
     "query_posts": "按关键词或语义查询真实帖子, 可按产品、来源、时间和标签过滤。",
     "get_post_detail": "获取一个真实帖子的正文和完整回复树。",
     "get_product_overview": "查询产品反馈总量、有效反馈量、AI 分析量和明确问题量。",
-    "get_issue_statistics": "按产品、来源、时间、分类和严重程度统计明确用户问题。",
+    "get_issue_statistics": "按产品、来源、时间、分类和严重程度统计明确用户问题; 严重问题使用 min_severity=HIGH。",
     "compare_products": "比较两个至五个产品的问题数量、分类比例和样本可信度。",
     "search_feedback": "在最终有效 AI 语料中检索真实用户反馈。",
     "get_issue_evidence": "获取指定问题的真实原始证据和来源链接。",
     "get_feedback_trends": "查询指定范围内有效反馈和明确问题的按日趋势。",
-    "get_issue_trends": "查询指定范围内有效反馈和明确问题的按日趋势。",
+    "get_issue_trends": "查询指定范围内有效反馈和明确问题的按日趋势; 严重问题趋势使用 min_severity=HIGH。",
     "get_category_trends": "按日统计各一级问题分类的负面反馈趋势。",
     "get_sentiment_trends": "按日统计正面、中性、负面和混合情感反馈趋势。",
 }
@@ -291,11 +293,20 @@ def get_issue_statistics(value: IssueStatisticsInput) -> dict[str, Any]:
         rows = [row for row in rows if str(row["category"]).upper() == category]
     if severity:
         rows = [row for row in rows if str(row["severity"]).upper() == severity]
+    total_issue_count = len(rows)
     rows = rows[:limit]
     sample_size = sum(int(row["feedback_count"]) for row in rows)
-    return _json_safe(
-        {"issues": rows, "categories": report_services.categories(params), "meta": _meta(params, sample_size)}
-    )
+    meta = _meta(params, sample_size)
+    meta["total_issue_count"] = total_issue_count
+    meta["returned_issue_count"] = len(rows)
+    if value.min_severity:
+        meta["min_severity"] = value.min_severity
+        meta["scope_note"] += (
+            f" 仅统计严重程度达到{value.min_severity}及以上的问题反馈; 同一反馈涉及多个问题时可重复计入。"
+        )
+        if total_issue_count > len(rows):
+            meta["scope_note"] += f" 共{total_issue_count}个问题, 当前展示反馈量最高的{len(rows)}个。"
+    return _json_safe({"issues": rows, "categories": report_services.categories(params), "meta": meta})
 
 
 def compare_products(value: CompareProductsInput) -> dict[str, Any]:
@@ -464,7 +475,13 @@ def get_feedback_trends(value: FeedbackTrendsInput) -> dict[str, Any]:
     params = _params(value)
     params.pop("granularity", None)
     rows = report_services.trends(params)
-    return _json_safe({"trends": rows, "meta": _meta(params, sum(row["valid_feedback"] for row in rows))})
+    if value.min_severity:
+        meta = _meta(params, sum(row["explicit_issues"] for row in rows))
+        meta["min_severity"] = value.min_severity
+        meta["scope_note"] += f" 每日去重统计严重程度达到{value.min_severity}及以上的问题反馈。"
+    else:
+        meta = _meta(params, sum(row["valid_feedback"] for row in rows))
+    return _json_safe({"trends": rows, "meta": meta})
 
 
 TOOL_HANDLERS: dict[str, Callable[[Any], dict[str, Any]]] = {
@@ -558,6 +575,14 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
                     },
                 ],
             }
+            if minimum := meta.get("min_severity"):
+                label = "严重级别问题" if minimum == "CRITICAL" else "严重问题"
+                chart.update(
+                    chart_id="severe-issue-trends",
+                    title=f"{label}趋势",
+                    description=f"按日去重统计{label}反馈",
+                    series=[{"name": label, "type": "line", "data": chart["series"][1]["data"]}],
+                )
     elif name == "get_issue_statistics":
         rows = result.get("categories")
         data = [
@@ -569,11 +594,14 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
             if int(row.get("feedback_count") or 0) > 0
         ]
         if data:
+            label = "问题"
+            if minimum := meta.get("min_severity"):
+                label = "严重级别问题" if minimum == "CRITICAL" else "严重问题"
             chart = {
                 "chart_id": "issue-category-distribution",
                 "chart_type": "donut",
-                "title": "问题分类分布",
-                "description": "各一级分类明确问题反馈量",
+                "title": f"{label}分类分布",
+                "description": f"各一级分类{label}反馈量",
                 "series": [{"name": "问题反馈", "type": "pie", "data": data}],
             }
             issue_rows = result.get("issues")
@@ -583,7 +611,7 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
                     {
                         "chart_id": "top-issues",
                         "chart_type": "horizontal_bar",
-                        "title": "TOP 问题排名",
+                        "title": f"TOP {label}排名",
                         "description": "按明确问题反馈量排序, 最多展示前十项",
                         "x_axis": {
                             "type": "category",
