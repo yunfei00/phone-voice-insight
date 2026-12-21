@@ -47,15 +47,15 @@ class ToolInput(BaseModel):
         return self
 
 
-class ProductOverviewInput(ToolInput):
-    pass
-
-
 class IssueScope(ToolInput):
     topic: str | None = None
     category: str | None = Field(default=None, max_length=80)
     severity: str | None = Field(default=None, max_length=20)
     min_severity: Literal["HIGH", "CRITICAL"] | None = None
+
+
+class ProductOverviewInput(IssueScope):
+    pass
 
 
 class IssueStatisticsInput(IssueScope):

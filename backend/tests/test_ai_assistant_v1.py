@@ -923,3 +923,130 @@ def test_failed_request_preserves_memory(api_client: APIClient, product: Product
     conversation.refresh_from_db()
     assert conversation.context == previous
     cache.clear()
+
+
+@pytest.mark.parametrize("current,prior", [(3, 1), (1, 2), (0, 0)])
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_v22_adaptive_investigation(
+    api_client: APIClient, product: Product, source: DataSource, source_target: SourceTarget, current: int, prior: int
+) -> None:
+    cache.clear()
+    user = current_user(api_client)
+    conversation = create_conversation(user, create_profile(user))
+    for age, total in ((1, current), (31, prior)):
+        for index in range(total):
+            create_issue(
+                product=product,
+                source=source,
+                target=source_target,
+                external_id=f"v22-{age}-{index}",
+                published_at=timezone.now() - timedelta(days=age),
+            )
+    with patch.object(AssistantProviderClient, "stream_summary", return_value=iter([("已证实增长9999条", None)])):
+        events = consume_sse(
+            api_client.post(
+                f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+                {
+                    "request_id": str(uuid.uuid4()),
+                    "content": "最近30天荣耀 Power2 通信问题为什么越来越多？有哪些典型用户案例？",
+                },
+                format="json",
+            )
+        )
+    assert events[-1]["type"] == "done", events
+    msg = conversation.messages.get(role="ASSISTANT")
+    assert "9999" not in msg.content
+    assert msg.tool_trace[0]["tool"] == "get_issue_trends"
+    assert msg.tool_trace[2]["arguments"]["end_date"] == (timezone.localdate() - timedelta(days=30)).isoformat()
+    assert all(
+        t["arguments"]["category"] == "NET" and t["arguments"]["product_id"] == product.id for t in msg.tool_trace
+    )
+    assert len(msg.tool_trace) <= 8
+    conversation.refresh_from_db()
+    assert conversation.context["assistant_v2"]["scope"]["end_date"] == timezone.localdate().isoformat()
+    if current:
+        assert msg.tool_result["verification"]["rounds"] == 4
+        assert msg.tool_trace[-1]["arguments"]["topic"] == "NET.CELLULAR"
+        assert len(msg.evidence) == current
+        assert f"{current - prior:+d} 条" in msg.content
+        assert ("本期问题量未增长" in msg.content) == (current <= prior)
+    else:
+        assert len(msg.tool_trace) == 3
+        assert "无法判断增减" in msg.content
+        assert not msg.evidence
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_v22_rejects_mismatched_chart(api_client: APIClient, product: Product) -> None:
+    cache.clear()
+    user = current_user(api_client)
+    conversation = create_conversation(user, create_profile(user))
+    result = execute_tool(
+        "get_issue_trends",
+        {"product_id": product.pk, "start_date": timezone.localdate(), "end_date": timezone.localdate()},
+    )
+    result["chart"]["series"][-1]["data"] = [997]
+    with (
+        patch("apps.assistant.orchestrator.execute_tool", return_value=result),
+        patch.object(AssistantProviderClient, "stream_summary") as summary,
+    ):
+        events = consume_sse(
+            api_client.post(
+                f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+                {"request_id": str(uuid.uuid4()), "content": "Power2 今天问题趋势"},
+                format="json",
+            )
+        )
+    assert events[-1]["code"] == "ASSISTANT_RESULT_MISMATCH"
+    summary.assert_not_called()
+    conversation.refresh_from_db()
+    assert not conversation.context
+
+
+def test_v22_zero_base_and_partial_coverage() -> None:
+    from apps.assistant.investigation import COVERAGE, Investigation
+
+    args = {"product_id": 1, "start_date": "2026-12-01", "end_date": "2026-12-10"}
+    inquiry = Investigation("通信问题环比", args, [], [], False)
+    assert inquiry.previous == {"product_id": 1, "start_date": "2026-11-21", "end_date": "2026-11-30"}
+    inquiry.round = 2
+    for conditions, amount in [(args, 3), (inquiry.previous, 0)]:
+        inquiry.record(
+            COVERAGE,
+            conditions,
+            {
+                "meta": conditions,
+                "overview": {
+                    "raw_feedback": 20,
+                    "valid_feedback": 10,
+                    "ai_analyzed": 5,
+                    "explicit_issue_feedback": amount,
+                },
+            },
+        )
+    assert len(inquiry.advance()) == 2
+    answer = inquiry.answer("")
+    assert "上期为零，无法计算增长率" in answer
+    assert "分析覆盖率为 50.0%" in answer
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_v22_follow_up_recalculates_baseline(api_client: APIClient, product: Product) -> None:
+    cache.clear()
+    user = current_user(api_client)
+    conversation = create_conversation(user, create_profile(user))
+    for text in ("Power2 近30天通信问题为什么增多", "换成7天"):
+        events = consume_sse(
+            api_client.post(
+                f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+                {"request_id": str(uuid.uuid4()), "content": text},
+                format="json",
+            )
+        )
+        assert events[-1]["type"] == "done", events
+    message = conversation.messages.filter(role="ASSISTANT").latest("created_at")
+    assert message.tool_trace[2]["arguments"]["start_date"] == (timezone.localdate() - timedelta(days=13)).isoformat()
+    assert all(
+        row["arguments"]["product_id"] == product.id and row["arguments"]["category"] == "NET"
+        for row in message.tool_trace
+    )

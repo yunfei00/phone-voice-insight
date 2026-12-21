@@ -53,11 +53,13 @@ RULES = """业务知识 v2.1：讨论量不等于故障率；吐槽指明确负�
 目录的帖子数为原始主帖数量。原始证据只能引用工具返回的原文。历史摘要只用于理解指代，数字必须重新查询。
 优先调用 resolve_intent 表达查询意图，仅填写用户明确修改的筛选项。未提及的条件留空。
 例如“通信方面呢”延续上轮，category=NET；“两款比一下”比较最近讨论的两款；“看原话”提取对应证据。
+单产品问题增减、环比分析用 investigation=change，原因及案例调查用 investigation=causes，普通查询用 none。
 独立新问题使用 new，追问使用 follow，换话题使用 reset。特殊查询仍可直接使用原业务工具。"""
 
 
 class Intent(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    investigation: Literal["none", "change", "causes"] = "none"
     relation: Literal["new", "follow", "reset"]
     action: Literal["keep", "issues", "trend", "compare", "evidence", "overview", "catalog", "issues_and_trend"]
     product_ids: list[int] = Field(default_factory=list, max_length=5)
@@ -156,6 +158,8 @@ def resolve(q: str, previous: Scope, explicit: Scope, dates: Scope, intent: Inte
             "只看",
             "再看",
             "重新分析",
+            "原因呢",
+            "环比呢",
             "不限制",
             "不限",
             "所有问题",
@@ -166,6 +170,7 @@ def resolve(q: str, previous: Scope, explicit: Scope, dates: Scope, intent: Inte
             "全部来源",
             "全部产品",
         )
+        or (has("为什么", "为何", "怎么回事") and not explicit.get("product_id") and not explicit.get("product_ids"))
         or compare
         or evidence
         or (not issues and bool(dates or category or topic or trend or explicit.get("product_id")))

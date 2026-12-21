@@ -17,7 +17,7 @@ from django.utils import timezone
 from pydantic import ValidationError
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
-from apps.assistant import dialogue
+from apps.assistant import dialogue, investigation
 from apps.assistant.model_pool import candidates, mark_failed, mark_success
 from apps.assistant.models import (
     AssistantConversation,
@@ -174,7 +174,7 @@ def _apply_time_filters(arguments: dict[str, Any], date_filters: dict[str, Any])
 class AssistantOrchestrator:
     max_history_messages = 16
     max_history_chars = 16000
-    max_tool_rounds = 4
+    max_tool_calls = investigation.MAX_CALLS
 
     def __init__(self, conversation: AssistantConversation, response_message: AssistantMessage) -> None:
         self.conversation = conversation
@@ -391,7 +391,7 @@ class AssistantOrchestrator:
                         plans.extend((name, {**params, "product_id": pk}) for pk in ids)
                     else:
                         plans.append((name, params))
-                if len(plans) > self.max_tool_rounds:
+                if len(plans) > self.max_tool_calls:
                     raise ValueError("查询范围过大")
                 route_mode = "controlled_intent"
             elif scope.get("product_id") and all(name == "list_products" for name, _ in plans):
@@ -415,7 +415,22 @@ class AssistantOrchestrator:
             trace: list[dict[str, Any]] = []
             evidence: list[dict[str, Any]] = []
             seen: set[tuple[Any, Any]] = set()
-            for tool_name, planned in plans[: self.max_tool_rounds]:
+            strategy = intent.investigation if intent else "none"
+            if (
+                follow
+                and strategy == "none"
+                and action in ("issues", "issues_and_trend")
+                and any(marker in question for marker in ("换成", "改成", "重新分析", "方面呢", "只看", "呢"))
+                and not any(marker in question for marker in ("原文", "证据", "原帖", "趋势图", "概况", "对比"))
+            ):
+                strategy = memory.get("investigation", "none")
+            inquiry = investigation.Investigation(question, scope, plans, periods, follow, strategy)
+            if inquiry.deep:
+                route_mode = "investigation"
+                action = "issues_and_trend" if inquiry.growth or "趋势" in question else "issues"
+            for tool_name, planned in inquiry.calls():
+                if time.monotonic() >= self.deadline:
+                    raise AIProviderError("ASSISTANT_TIMEOUT", "查询达到执行时间上限，请缩小范围。")
                 fields = TOOL_MODELS[tool_name].model_fields
                 tool_arguments = {**{key: value for key, value in scope.items() if key in fields}, **planned}
                 # Explicit product names and server-calculated dates override stale model context.
@@ -425,7 +440,7 @@ class AssistantOrchestrator:
                 if tool_name == "compare_products" and "product_ids" in scope:
                     tool_arguments["product_ids"] = scope["product_ids"]
                 if "start_date" in fields:
-                    if periods:
+                    if periods or (inquiry.deep and planned.get("start_date")):
                         tool_arguments.pop("all_time", None)
                     elif date_filters:
                         _apply_time_filters(tool_arguments, date_filters)
@@ -444,7 +459,16 @@ class AssistantOrchestrator:
                 yield {
                     "type": "status",
                     "stage": "retrieving" if tool_name == "query_posts" else "querying",
-                    "label": "正在检索帖子" if tool_name == "query_posts" else "正在查询业务数据",
+                    "label": (
+                        "正在核对两期样本"
+                        if tool_name == "get_product_overview" and inquiry.deep
+                        else "正在核对原始证据"
+                        if tool_name == "get_matching_evidence"
+                        else "正在检索帖子"
+                        if tool_name == "query_posts"
+                        else "正在查询业务数据"
+                    ),
+                    "round": inquiry.round,
                     "tool": tool_name,
                 }
                 mode = route_mode
@@ -460,6 +484,7 @@ class AssistantOrchestrator:
                         _apply_time_filters(tool_arguments, date_filters)
                     mode = "validated_fallback"
                     result = execute_tool(tool_name, tool_arguments)
+                inquiry.record(tool_name, tool_arguments, result)
                 for item in _extract_evidence(result):
                     evidence_key = (item.get("review_id"), item.get("source_url"))
                     if evidence_key not in seen and len(evidence) < 40:
@@ -487,12 +512,20 @@ class AssistantOrchestrator:
                         "tool": tool_name,
                         "arguments": tool_arguments,
                         "mode": mode,
+                        "round": inquiry.round,
+                        "validated": True,
                         "result_size": _result_size(result),
                         "elapsed_ms": (result.get("meta") or {}).get("tool_elapsed_ms"),
                         "status": result.get("status", "ok"),
                     }
                 )
             result = results[0]["result"] if len(results) == 1 else {"results": results}
+            if inquiry.deep:
+                result["verification"] = {
+                    "facts": inquiry.facts,
+                    "limitations": inquiry.notes,
+                    "rounds": inquiry.last_round,
+                }
             confirmed = {key: val for key, val in trace[0]["arguments"].items() if key in dialogue.KEYS}
             if not periods and not scope.get("product_ids") and len(trace) == 1:
                 scope.update(confirmed)
@@ -520,6 +553,13 @@ class AssistantOrchestrator:
                 {"role": "user", "content": question},
                 {"role": "tool", "name": trace[0]["tool"], "content": json.dumps(result, ensure_ascii=False)},
             ]
+            if inquiry.deep:
+                summary_messages[-1]["content"] = json.dumps(
+                    {"verification": result["verification"], "evidence": evidence}, ensure_ascii=False
+                )
+                summary_messages[0]["content"] += (
+                    "\n系统已经展示核实结果和原文。仅输出简短的排查建议，不复述数字、趋势、引用或链接。没有足够证据时禁止断言根因。"
+                )
             output = ""
             usage = None
             for index in range(planning_index, len(self.profiles)):
@@ -546,7 +586,8 @@ class AssistantOrchestrator:
                             usage = current_usage
                         if chunk:
                             output += chunk
-                            yield {"type": "delta", "content": chunk}
+                            if not inquiry.deep:
+                                yield {"type": "delta", "content": chunk}
                     if self._cancelled():
                         self._finish_cancelled(content=output)
                         yield {"type": "cancelled", "message_id": str(self.response_message.id)}
@@ -569,7 +610,13 @@ class AssistantOrchestrator:
                 mark_success(profile.pk)
                 break
             else:
-                raise AIProviderError("ASSISTANT_MODELS_UNAVAILABLE", "所有可用备用模型均未完成回答，请稍后重试。")
+                if not inquiry.deep:
+                    raise AIProviderError("ASSISTANT_MODELS_UNAVAILABLE", "所有可用备用模型均未完成回答，请稍后重试。")
+                output = ""
+                inquiry.notes.append("模型未完成解读，仅展示已核实的查询结果。")
+            if inquiry.deep:
+                output = "**" + str(selected[0]["name"]) + "**\n\n" + inquiry.answer(output)
+                yield {"type": "delta", "content": output}
             self.response_message.content = output
             self.response_message.status = MessageStatus.COMPLETED
             self.response_message.latency_ms = (
@@ -583,6 +630,8 @@ class AssistantOrchestrator:
             context["assistant_v2"] = dialogue.remember(
                 memory, scope, action, trace, results, str(self.response_message.request_id)
             )
+            if inquiry.deep:
+                context["assistant_v2"]["investigation"] = "change" if inquiry.growth else "causes"
             with transaction.atomic():
                 if (
                     not AssistantConversation.objects.select_for_update()
@@ -613,6 +662,8 @@ class AssistantOrchestrator:
                     "total_tokens": self.response_message.total_tokens,
                 },
             }
+        except investigation.InconsistentResult as exc:
+            yield from self._fail("ASSISTANT_RESULT_MISMATCH", f"数据校验未通过：{exc}。请重新查询。")
         except (ValueError, ValidationError):
             yield from self._fail(
                 "ASSISTANT_TOOL_ARGUMENT_INVALID", "查询条件未能正确识别，请调整时间范围或筛选条件后重试。"
