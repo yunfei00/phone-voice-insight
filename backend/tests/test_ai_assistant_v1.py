@@ -799,3 +799,127 @@ def test_list_products_chat_uses_catalog_schema(api_client: APIClient, product: 
     assert product.name in message.content
     assert "帖子数" in message.content
     assert "已分析" not in message.content
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_dialogue_v21_chain(
+    api_client: APIClient, product: Product, source: DataSource, source_target: SourceTarget
+) -> None:
+    cache.clear()
+    first = Product.objects.create(
+        brand=product.brand, name="荣耀 Power", normalized_name="HONOR_POWER", series="Power"
+    )
+    review = create_issue(
+        product=product, source=source, target=source_target, external_id="chain", published_at=timezone.now()
+    )
+    user = current_user(api_client)
+    conversation = create_conversation(user, create_profile(user))
+
+    def ask(q: str) -> AssistantMessage:
+        response = api_client.post(
+            f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+            {"request_id": str(uuid.uuid4()), "content": q},
+            format="json",
+        )
+        events = consume_sse(response)
+        assert events[-1]["type"] == "done", events
+        return conversation.messages.filter(role="ASSISTANT").latest("created_at")
+
+    ask("Power 2 最近60天有哪些严重问题")
+    msg = ask("通信方面呢？")
+    args = msg.tool_trace[0]["arguments"]
+    assert args["category"] == "NET" and args["min_severity"] == "HIGH" and args["product_id"] == product.pk
+    assert args["start_date"] == (timezone.localdate() - timedelta(days=59)).isoformat()
+    assert ask("画一个趋势图").tool_result["chart"]["title"] == "严重问题趋势"
+    assert len(ask("换成30天").tool_result["trends"]) == 30
+    assert ask("Power呢？").tool_trace[0]["arguments"]["product_id"] == first.pk
+    msg = ask("两个产品对比一下")
+    assert msg.tool_trace[0]["arguments"]["product_ids"] == [product.pk, first.pk]
+    assert msg.tool_trace[0]["arguments"]["category"] == "NET"
+    msg = ask("把原始帖子找出来")
+    assert len(msg.tool_trace) == 2
+    assert msg.evidence[0]["review_id"] == review.pk
+    msg = ask("不限制严重程度")
+    assert all("min_severity" not in entry["arguments"] for entry in msg.tool_trace)
+    msg = ask("换个话题，查看用户反馈概况")
+    assert msg.tool_trace[0]["arguments"] == {"all_time": True}
+    conversation.refresh_from_db()
+    assert conversation.context["assistant_v2"]["turns"] == 1
+    assert conversation.context["assistant_v2"]["recent"] == []
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_dialogue_semantic_intent(api_client: APIClient, product: Product) -> None:
+    cache.clear()
+    user = current_user(api_client)
+    conversation = create_conversation(user, create_profile(user))
+    with patch.object(
+        AssistantProviderClient,
+        "plan_with_tools",
+        return_value=(
+            "resolve_intent",
+            {"relation": "new", "action": "issues", "category": "BAT", "product_ids": [product.pk]},
+        ),
+    ):
+        response = api_client.post(
+            f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+            {"request_id": str(uuid.uuid4()), "content": "Power2 一天要补几回电，大家怎么说"},
+            format="json",
+        )
+        assert consume_sse(response)[-1]["type"] == "done"
+    conversation.refresh_from_db()
+    assert conversation.context["assistant_v2"]["scope"] == {
+        "product_id": product.pk,
+        "category": "BAT",
+        "all_time": True,
+    }
+
+
+def test_memory_history_bounded_and_invalid_intent_rejected() -> None:
+    from apps.assistant.dialogue import Intent, remember, resolve
+
+    state: dict[str, object] = {}
+    for index in range(40):
+        state = remember(
+            state,
+            {"product_id": 10, "all_time": True},
+            "issues",
+            [{"tool": "get_issue_statistics"}],
+            [{"result": {"issues": [{"topic_code": "NET.CALL"}]}}],
+            str(index),
+        )
+    assert state["turns"] == 40
+    assert isinstance(state["summary"], list) and len(state["summary"]) == 12
+    assert resolve("其中通信方面呢", state, {}, {}, None)[0] == {"product_id": 10, "all_time": True, "category": "NET"}
+    with pytest.raises(ValueError):
+        resolve("再看看", state, {}, {}, Intent(relation="follow", action="issues", category="INVALID"))
+    with pytest.raises(ValidationError):
+        Intent.model_validate({"relation": "new", "action": "delete", "sql": "bad"})
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_failed_request_preserves_memory(api_client: APIClient, product: Product) -> None:
+    cache.clear()
+    user = current_user(api_client)
+    conversation = create_conversation(user, create_profile(user))
+    previous = {
+        "assistant_v2": {
+            "scope": {"product_id": product.pk, "all_time": True},
+            "recent": [product.pk],
+            "action": "issues",
+        }
+    }
+    conversation.context = previous
+    conversation.save()
+    with patch.object(
+        AssistantProviderClient, "stream_summary", side_effect=AIProviderError("ASSISTANT_TIMEOUT", "timeout")
+    ):
+        response = api_client.post(
+            f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+            {"request_id": str(uuid.uuid4()), "content": "换成30天"},
+            format="json",
+        )
+        assert consume_sse(response)[-1]["type"] == "error"
+    conversation.refresh_from_db()
+    assert conversation.context == previous
+    cache.clear()

@@ -172,7 +172,7 @@ class AssistantConversationSerializer(serializers.ModelSerializer):
             "created_at",
             "updated_at",
         )
-        read_only_fields = ("id", "status", "last_message_at", "created_at", "updated_at")
+        read_only_fields = ("id", "context", "status", "last_message_at", "created_at", "updated_at")
 
     def get_model_display(self, obj: AssistantConversation) -> str:
         if obj.use_default_model:

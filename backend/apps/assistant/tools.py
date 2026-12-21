@@ -51,14 +51,18 @@ class ProductOverviewInput(ToolInput):
     pass
 
 
-class IssueStatisticsInput(ToolInput):
+class IssueScope(ToolInput):
+    topic: str | None = None
     category: str | None = Field(default=None, max_length=80)
     severity: str | None = Field(default=None, max_length=20)
     min_severity: Literal["HIGH", "CRITICAL"] | None = None
+
+
+class IssueStatisticsInput(IssueScope):
     limit: int = Field(default=10, ge=1, le=50)
 
 
-class CompareProductsInput(ToolInput):
+class CompareProductsInput(IssueScope):
     product_ids: list[int] = Field(min_length=2, max_length=5)
 
 
@@ -73,9 +77,8 @@ class IssueEvidenceInput(ToolInput):
     limit: int = Field(default=10, ge=1, le=20)
 
 
-class FeedbackTrendsInput(ToolInput):
+class FeedbackTrendsInput(IssueScope):
     granularity: Literal["day"] = "day"
-    min_severity: Literal["HIGH", "CRITICAL"] | None = None
 
 
 class CategoryTrendsInput(ToolInput):
@@ -110,6 +113,7 @@ class ToolOutput(BaseModel):
 
 
 TOOL_MODELS: dict[str, type[BaseModel]] = {
+    "get_matching_evidence": IssueStatisticsInput,
     "list_products": ListProductsInput,
     "query_posts": QueryPostsInput,
     "get_post_detail": PostDetailInput,
@@ -125,6 +129,7 @@ TOOL_MODELS: dict[str, type[BaseModel]] = {
 }
 
 TOOL_DESCRIPTIONS = {
+    "get_matching_evidence": "按当前产品、分类、主题和严重程度查询相关原始反馈证据。",
     "list_products": "列出当前可查询的真实手机产品及其帖子数量。",
     "query_posts": "按关键词或语义查询真实帖子, 可按产品、来源、时间和标签过滤。",
     "get_post_detail": "获取一个真实帖子的正文和完整回复树。",
@@ -280,6 +285,22 @@ def get_product_overview(value: ProductOverviewInput) -> dict[str, Any]:
     params = _params(value)
     result = report_services.overview(params)
     return _json_safe({"overview": result, "meta": _meta(params, result["ai_analyzed"])})
+
+
+def matching_evidence(value: IssueStatisticsInput) -> dict[str, Any]:
+    _validate_scope(value)
+    params = _params(value)
+    ids = report_services.issue_aspects(params).values("analysis__content_id")
+    rows = list(
+        ReviewRecord.objects.filter(pk__in=ids)
+        .order_by("-published_at", "-id")
+        .values("id", "product_id", "product__name", "title", "content", "source_url", "published_at")[
+            : min(value.limit, 20)
+        ]
+    )
+    for row in rows:
+        row["content"] = str(row["content"] or "")[:800]
+    return _json_safe({"feedback": rows, "meta": _meta(params, len(rows))})
 
 
 def get_issue_statistics(value: IssueStatisticsInput) -> dict[str, Any]:
@@ -485,6 +506,7 @@ def get_feedback_trends(value: FeedbackTrendsInput) -> dict[str, Any]:
 
 
 TOOL_HANDLERS: dict[str, Callable[[Any], dict[str, Any]]] = {
+    "get_matching_evidence": matching_evidence,
     "list_products": list_products,
     "query_posts": query_posts,
     "get_post_detail": get_post_detail,

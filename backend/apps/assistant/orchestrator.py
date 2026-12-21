@@ -5,7 +5,6 @@ import calendar
 import json
 import re
 import time
-import unicodedata
 from collections.abc import Iterator
 from dataclasses import replace
 from datetime import date, timedelta
@@ -18,6 +17,7 @@ from django.utils import timezone
 from pydantic import ValidationError
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
+from apps.assistant import dialogue
 from apps.assistant.model_pool import candidates, mark_failed, mark_success
 from apps.assistant.models import (
     AssistantConversation,
@@ -121,7 +121,9 @@ def _time_context(question: str) -> tuple[str, dict[str, Any]]:
         return bounds(today - timedelta(days=1), today - timedelta(days=1))
     if "今天" in question:
         return bounds(today, today)
-    match = re.search(r"(?:最近|近|过去)\s*(\d{1,3}|[一二三四五六七八九十百两]{1,4})\s*(?:个)?(天|周|月)", question)
+    match = re.search(
+        r"(?:最近|近|过去|换成|改成)\s*(\d{1,3}|[一二三四五六七八九十百两]{1,4})\s*(?:个)?(天|周|月)", question
+    )
     if match:
         raw, unit = match.groups()
         if raw.isdigit():
@@ -226,12 +228,34 @@ class AssistantOrchestrator:
                 self._finish_cancelled()
                 yield {"type": "cancelled", "message_id": str(self.response_message.id)}
                 return
-            history = self._history()
+            memory = (
+                self.conversation.context.get("assistant_v2", {}) if isinstance(self.conversation.context, dict) else {}
+            )
+            if not memory:
+                prior = (
+                    self.conversation.messages.filter(role="ASSISTANT", status=MessageStatus.COMPLETED)
+                    .order_by("-created_at")
+                    .first()
+                )
+                if prior and prior.tool_trace:
+                    old = prior.tool_trace[0]
+                    saved = {k: v for k, v in old.get("arguments", {}).items() if k in dialogue.KEYS and v is not None}
+                    memory = {
+                        "scope": saved,
+                        "recent": saved.get("product_ids")
+                        or ([saved["product_id"]] if saved.get("product_id") else []),
+                        "action": next((k for k, v in dialogue.ACTIONS.items() if v == old.get("tool")), "keep"),
+                    }
+            if dialogue.reset_requested(question):
+                memory = {}
+            history = [] if dialogue.reset_requested(question) else self._history()
             date_context, date_filters = _time_context(question)
             periods = _month_ranges(question)
             if len(periods) < 2 or not any(word in question for word in ("对比", "比较", "差异", "变化")):
                 periods = []
-            scope = self._query_scope(question, filters)
+            explicit = self._query_scope(question, filters)
+            requested_dates = dict(date_filters)
+            scope, action, follow = dialogue.resolve(question, memory, explicit, requested_dates, None)
             date_filters, using_default_all_history = _resolve_default_time_scope(date_filters, scope)
             if using_default_all_history:
                 date_context += (
@@ -267,7 +291,9 @@ class AssistantOrchestrator:
                     + date_context
                     + "\n可用产品和来源："
                     + json.dumps(catalog, ensure_ascii=False)
-                    + scope_context,
+                    + scope_context
+                    + "\n"
+                    + dialogue.knowledge(memory),
                 },
                 *history,
                 {"role": "user", "content": question},
@@ -287,7 +313,9 @@ class AssistantOrchestrator:
                 try:
                     self._activate(profile, len(self.profiles) - index, planning=True)
                     try:
-                        native_plan = self.client.plan_with_tools(planning_messages, tool_specs())
+                        native_plan = self.client.plan_with_tools(
+                            planning_messages, [dialogue.intent_spec(), *tool_specs()]
+                        )
                     except AIProviderError as exc:
                         # A model can support chat but not native function calling.
                         if exc.http_status not in (400, 405, 422, 501):
@@ -307,21 +335,70 @@ class AssistantOrchestrator:
                     "ASSISTANT_MODELS_UNAVAILABLE", "已选智能助手模型均无法完成请求，请检查模型状态。"
                 )
             plans = native_plan if isinstance(native_plan, list) else [native_plan] if native_plan else []
+            intent = None
+            for name, args in plans:
+                if name == "resolve_intent":
+                    try:
+                        intent = dialogue.Intent.model_validate(args)
+                    except ValidationError:
+                        continue
+                    break
+            if intent:
+                scope, action, follow = dialogue.resolve(question, memory, explicit, requested_dates, intent)
+                if intent.relation == "reset" and not follow:
+                    memory = {}
+            if not any(key in scope for key in dialogue.DATES):
+                scope["all_time"] = True
+            date_filters = {k: scope[k] for k in dialogue.DATES if k in scope}
+            date_context = _time_context(question)[0]
+            if scope.get("all_time"):
+                date_context += " 本次查询全部历史。"
+            ids = scope.get("product_ids") or ([scope["product_id"]] if scope.get("product_id") else [])
+            selected = list(Product.objects.filter(is_active=True, pk__in=ids).values("id", "name"))
+            if len(selected) != len(ids):
+                raise ValueError("产品不存在或已停用")
+            if scope.get("source_id") and not DataSource.objects.filter(is_active=True, pk=scope["source_id"]).exists():
+                raise ValueError("来源不可用")
+            scope_context = "\n本轮已确认条件：" + json.dumps(
+                {"scope": scope, "products": selected, "action": action}, ensure_ascii=False
+            )
+            if len(selected) == 1:
+                scope_context += " 已唯一确定产品，直接分析。"
             plans = [(name, args) for name, args in plans if name in TOOL_MODELS and isinstance(args, dict)]
             route_mode = "native_tool_call" if plans else "controlled_fallback"
             if not plans:
                 plans = [self._fallback_route(question, scope)]
-            if not periods:
-                required = self._required_issue_plans(question, scope)
-                if required:
-                    plans = required
-                    route_mode = "controlled_intent"
-                elif scope.get("product_id") and all(name == "list_products" for name, _ in plans):
-                    if not any(marker in question for marker in ("产品列表", "哪些产品", "所有产品", "全部产品")):
-                        fallback = self._fallback_route(question, scope)
-                        if fallback[0] != "list_products":
-                            plans = [fallback]
-                            route_mode = "controlled_fallback"
+            special = any(x in question for x in ("情感趋势", "情绪趋势", "分类趋势", "分类变化"))
+            preserve_native = (
+                route_mode == "native_tool_call"
+                and not intent
+                and not follow
+                and (
+                    (action == "overview" and plans[0][0] == "get_product_overview")
+                    or (action == "issues" and "概况" in question and len(plans) > 1 and not scope.get("min_severity"))
+                )
+            )
+            if not periods and not special and action != "keep" and not preserve_native:
+                names = (
+                    ["get_issue_statistics", "get_issue_trends"]
+                    if action == "issues_and_trend"
+                    else [dialogue.ACTIONS[action]]
+                )
+                plans = []
+                for name in names:
+                    params = {"limit": 50} if name == "get_issue_statistics" else {}
+                    if len(ids) > 1 and name != "compare_products":
+                        plans.extend((name, {**params, "product_id": pk}) for pk in ids)
+                    else:
+                        plans.append((name, params))
+                if len(plans) > self.max_tool_rounds:
+                    raise ValueError("查询范围过大")
+                route_mode = "controlled_intent"
+            elif scope.get("product_id") and all(name == "list_products" for name, _ in plans):
+                plans = [self._fallback_route(question, scope)]
+                route_mode = "controlled_fallback"
+            if action == "keep":
+                action = next((k for k, v in dialogue.ACTIONS.items() if v == plans[0][0]), "keep")
             if periods:
                 # Compare calendar periods using the same metric tool and product scope.
                 name, args = plans[0]
@@ -342,7 +419,7 @@ class AssistantOrchestrator:
                 fields = TOOL_MODELS[tool_name].model_fields
                 tool_arguments = {**{key: value for key, value in scope.items() if key in fields}, **planned}
                 # Explicit product names and server-calculated dates override stale model context.
-                for key in ("product_id", "source_id"):
+                for key in ("product_id", "source_id", "category", "topic", "min_severity", "severity"):
                     if key in scope and key in fields:
                         tool_arguments[key] = scope[key]
                 if tool_name == "compare_products" and "product_ids" in scope:
@@ -388,6 +465,22 @@ class AssistantOrchestrator:
                     if evidence_key not in seen and len(evidence) < 40:
                         seen.add(evidence_key)
                         evidence.append(item)
+                if tool_arguments.get("product_id"):
+                    result.setdefault("meta", {})["product_id"] = tool_arguments["product_id"]
+                if tool_name != "list_products":
+                    labels = [
+                        str(item["name"])
+                        for item in selected
+                        if not tool_arguments.get("product_id") or item["id"] == tool_arguments["product_id"]
+                    ]
+                    for key in ("category", "topic", "min_severity", "severity"):
+                        if tool_arguments.get(key):
+                            labels.append(str(tool_arguments[key]))
+                    if labels:
+                        note = "查询范围：" + " / ".join(labels) + "。" + str(result["meta"].get("scope_note", ""))
+                        result["meta"]["scope_note"] = note
+                        if result.get("chart"):
+                            result["chart"]["meta"]["scope_note"] = note
                 results.append({"tool": tool_name, "result": result})
                 trace.append(
                     {
@@ -400,6 +493,12 @@ class AssistantOrchestrator:
                     }
                 )
             result = results[0]["result"] if len(results) == 1 else {"results": results}
+            confirmed = {key: val for key, val in trace[0]["arguments"].items() if key in dialogue.KEYS}
+            if not periods and not scope.get("product_ids") and len(trace) == 1:
+                scope.update(confirmed)
+            trace[0]["resolved_scope"] = dict(scope)
+            trace[0]["intent"] = action
+            trace[0]["follow_up"] = follow
             self.response_message.evidence = evidence
             self.response_message.tool_trace = trace
             self.response_message.tool_result = result
@@ -408,8 +507,16 @@ class AssistantOrchestrator:
             yield {"type": "status", "stage": "generating", "label": "正在生成结论"}
 
             summary_messages = [
-                {"role": "system", "content": SYSTEM_PROMPT + "\n" + date_context + scope_context},
-                *history,
+                {
+                    "role": "system",
+                    "content": SYSTEM_PROMPT
+                    + "\n"
+                    + date_context
+                    + scope_context
+                    + "\n历史摘要仅用于理解指代，数字以本轮查询为准。"
+                    + json.dumps(memory.get("summary", []) if follow else [], ensure_ascii=False),
+                },
+                *(history if follow else []),
                 {"role": "user", "content": question},
                 {"role": "tool", "name": trace[0]["tool"], "content": json.dumps(result, ensure_ascii=False)},
             ]
@@ -472,14 +579,30 @@ class AssistantOrchestrator:
                 self.response_message.prompt_tokens = usage.prompt_tokens
                 self.response_message.completion_tokens = usage.completion_tokens
                 self.response_message.total_tokens = usage.total_tokens
-            self.response_message.save()
-            AssistantConversation.objects.filter(pk=self.conversation.pk).update(
-                status=ConversationStatus.IDLE,
-                active_request_id=None,
-                model_name_snapshot=self.settings.model,
-                last_message_at=timezone.now(),
-                updated_at=timezone.now(),
+            context = dict(self.conversation.context) if isinstance(self.conversation.context, dict) else {}
+            context["assistant_v2"] = dialogue.remember(
+                memory, scope, action, trace, results, str(self.response_message.request_id)
             )
+            with transaction.atomic():
+                if (
+                    not AssistantConversation.objects.select_for_update()
+                    .filter(
+                        pk=self.conversation.pk,
+                        active_request_id=self.response_message.request_id,
+                        status=ConversationStatus.RUNNING,
+                    )
+                    .exists()
+                ):
+                    return
+                self.response_message.save()
+                AssistantConversation.objects.filter(pk=self.conversation.pk).update(
+                    context=context,
+                    status=ConversationStatus.IDLE,
+                    active_request_id=None,
+                    model_name_snapshot=self.settings.model,
+                    last_message_at=timezone.now(),
+                    updated_at=timezone.now(),
+                )
             yield {
                 "type": "done",
                 "message_id": str(self.response_message.id),
@@ -500,11 +623,15 @@ class AssistantOrchestrator:
             yield from self._fail("ASSISTANT_INTERNAL_ERROR", "助手处理失败，请稍后重试。")
 
     def _history(self) -> list[dict[str, str]]:
-        rows = list(
-            self.conversation.messages.filter(status=MessageStatus.COMPLETED)
-            .exclude(pk=self.response_message.pk)
-            .order_by("-created_at")[: self.max_history_messages]
-        )
+        messages = self.conversation.messages.filter(status=MessageStatus.COMPLETED)
+        since = self.conversation.context.get("assistant_v2", {}).get("since")
+        if since:
+            anchor = messages.filter(request_id=since).first()
+            if anchor:
+                messages = messages.filter(created_at__gte=anchor.created_at)
+        rows = list(messages.exclude(pk=self.response_message.pk).order_by("-created_at")[: self.max_history_messages])
+        if rows and rows[0].role == "USER":
+            rows.pop(0)
         rows.reverse()
         result: list[dict[str, str]] = []
         used = 0
@@ -520,17 +647,6 @@ class AssistantOrchestrator:
 
     def _query_scope(self, question: str, filters: dict[str, Any]) -> dict[str, Any]:
         scope = dict(filters)
-        if any(marker in question for marker in ("其中", "刚才", "上面", "这些", "那些", "继续", "那", "重新")):
-            previous = (
-                self.conversation.messages.filter(role="ASSISTANT", status=MessageStatus.COMPLETED)
-                .order_by("-created_at")
-                .first()
-            )
-            if previous and previous.tool_trace:
-                arguments = previous.tool_trace[0].get("arguments", {})
-                for key in ("product_id", "product_ids", "source_id", "start_date", "end_date", "all_time"):
-                    if key in arguments:
-                        scope.setdefault(key, arguments[key])
         products = _mentioned_product_ids(question)
         if len(products) == 1:
             scope.pop("product_ids", None)
@@ -543,32 +659,10 @@ class AssistantOrchestrator:
             scope["source_id"] = sources[0]
         return scope
 
-    @staticmethod
-    def _required_issue_plans(question: str, scope: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
-        """Guarantee both business queries for an unambiguous combined issue request."""
-        if not scope.get("product_id") or scope.get("product_ids"):
-            return []
-        if any(
-            marker in question
-            for marker in ("分类趋势", "情感趋势", "情绪趋势", "对比", "比较", "原帖", "原话", "原文", "证据")
-        ):
-            return []
-        issue = any(marker in question for marker in ("问题", "故障", "投诉"))
-        trend = any(marker in question for marker in ("趋势", "走势", "变化曲线"))
-        listing = any(marker in question for marker in ("哪些", "捞出", "列出", "找出", "统计", "汇总", "主要"))
-        severe = _minimum_severity(question)
-        if not issue or not (severe or (trend and listing)):
-            return []
-        args: dict[str, Any] = {"min_severity": severe} if severe else {}
-        plans: list[tuple[str, dict[str, Any]]] = []
-        if not trend or listing:
-            plans.append(("get_issue_statistics", {**args, "limit": 50}))
-        if trend:
-            plans.append(("get_issue_trends", dict(args)))
-        return plans
-
     def _fallback_route(self, question: str, filters: dict[str, Any]) -> tuple[str, dict[str, Any]]:
-        arguments = {key: value for key, value in filters.items() if key != "product_ids"}
+        arguments = {
+            key: value for key, value in filters.items() if key in ("product_id", "source_id", *dialogue.DATES)
+        }
         lowered = question.lower()
         if any(marker in question for marker in ("对比", "比较", "哪个好", "差异")):
             product_ids = filters.get("product_ids") or _mentioned_product_ids(question)
@@ -680,29 +774,7 @@ def _minimum_severity(question: str) -> str | None:
 
 
 def _mentioned_product_ids(question: str) -> list[int]:
-    """Match normalized full model names longest-first, without consuming a shorter prefix."""
-    normalized = unicodedata.normalize("NFKC", question).casefold()
-    products = [
-        (item.id, re.sub(r"\s+", "", unicodedata.normalize("NFKC", item.name).casefold()))
-        for item in Product.objects.filter(is_active=True)
-    ]
-    occupied: list[tuple[int, int]] = []
-    matches: list[int] = []
-    for product_id, name in sorted(products, key=lambda item: len(item[1]), reverse=True):
-        if not name:
-            continue
-        pattern = r"\s*".join(re.escape(char) for char in name)
-        if name[0].isascii() and name[0].isalnum():
-            pattern = r"(?<![a-z0-9])" + pattern
-        if name[-1].isascii() and name[-1].isalnum():
-            pattern += r"(?![a-z0-9]|\s*\d)"
-        for match in re.finditer(pattern, normalized):
-            if any(match.start() < end and start < match.end() for start, end in occupied):
-                continue
-            occupied.append(match.span())
-            if product_id not in matches:
-                matches.append(product_id)
-    return matches
+    return dialogue.products_in(question)
 
 
 def _keyword(question: str) -> str:
