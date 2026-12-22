@@ -50,7 +50,7 @@ const sidebarCollapsed = ref(initialSidebarCollapsed())
 const baseNavigationItems = [
   { path: '/dashboard', label: '智能驾驶舱', icon: Monitor },
   { path: '/communication-dashboard', label: '通信智能看板', icon: TrendCharts },
-  { path: '/ai-assistant', label: 'AI智能助手', icon: ChatDotRound, adminOnly: true },
+  { path: '/ai-assistant', label: 'AI智能助手', icon: ChatDotRound },
   { path: '/comparison', label: '产品对比中心', icon: TrendCharts },
   { path: '/issues', label: '用户问题洞察', icon: Warning },
   { path: '/insight-reports', label: 'AI洞察报告', icon: Notebook },
@@ -67,15 +67,15 @@ const baseNavigationItems = [
 const navigationItems = computed(() => [
   ...baseNavigationItems.filter(
     (item) =>
-      (!item.adminOnly || auth.isAdmin) &&
-      (auth.isAdmin ||
-        [
-          '/dashboard',
-          '/communication-dashboard',
-          '/comparison',
-          '/issues',
-          '/insight-reports',
-        ].includes(item.path)),
+      (item.path === '/ai-assistant' && auth.canUseAssistant) ||
+      auth.isAdmin ||
+      [
+        '/dashboard',
+        '/communication-dashboard',
+        '/comparison',
+        '/issues',
+        '/insight-reports',
+      ].includes(item.path),
   ),
   ...(auth.isAdmin ? [{ path: '/users', label: '用户管理', icon: UserFilled }] : []),
 ])

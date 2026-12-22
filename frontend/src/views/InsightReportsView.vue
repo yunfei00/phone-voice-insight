@@ -36,7 +36,10 @@ function executiveSummary(): string {
   const watch = snapshot.watchlist.length
   return `本期有效反馈 ${snapshot.overview.valid_feedback} 条，明确问题反馈占比 ${reportIssueRate()}。${top ? `重点关注「${top.name}」（${top.feedback_count} 条反馈）。` : '暂无明确的高频问题。'}${watch ? `另有 ${watch} 项近期增长或新增问题值得持续跟踪。` : '目前未发现达到观察规则的增长问题。'}`
 }
-async function load(): Promise<void> {
+const pageSize = 8
+const currentPage = ref(1)
+const total = ref(0)
+async function load(page = 1): Promise<void> {
   void savePagePreference('insight-reports', {
     product_id: productId.value ?? null,
     report_type: reportType.value,
@@ -47,8 +50,11 @@ async function load(): Promise<void> {
     const data = await getInsightReports({
       report_type: reportType.value,
       product_id: productId.value,
-      page_size: 30,
+      page,
+      page_size: pageSize,
     })
+    currentPage.value = page
+    total.value = data.count
     reports.value = data.results
     selected.value = undefined
     if (data.results[0]) await select(data.results[0])
@@ -124,29 +130,42 @@ onMounted(async () => {
       >
     </div>
     <section class="tech-panel report-filters">
-      <el-radio-group v-model="reportType" @change="load"
+      <el-radio-group v-model="reportType" @change="load()"
         ><el-radio-button value="DAILY">每日摘要</el-radio-button
         ><el-radio-button value="WEEKLY">最近 7 日</el-radio-button></el-radio-group
-      ><el-select v-model="productId" clearable placeholder="全部关注产品" @change="load"
+      ><el-select v-model="productId" clearable placeholder="全部关注产品" @change="load()"
         ><el-option v-for="item in products" :key="item.id" :label="item.name" :value="item.id"
       /></el-select>
     </section>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon />
     <section class="report-grid" v-loading="loading">
       <aside class="tech-panel report-list">
-        <button
-          v-for="item in reports"
-          :key="item.id"
-          type="button"
-          :class="{ active: selected?.id === item.id }"
-          @click="select(item)"
+        <div :key="currentPage" class="report-items">
+          <button
+            v-for="item in reports"
+            :key="item.id"
+            type="button"
+            :class="{ active: selected?.id === item.id }"
+            @click="select(item)"
+          >
+            <strong>{{ item.title }}</strong
+            ><span>{{ format(item.period_end) }}</span
+            ><el-tag size="small" :type="item.status === 'READY' ? 'success' : 'warning'">{{
+              item.status
+            }}</el-tag></button
+          ><el-empty v-if="!reports.length" description="当前筛选范围暂无已生成的报告" />
+        </div>
+        <el-pagination
+          v-if="total > pageSize"
+          size="small"
+          layout="prev, slot, next"
+          :current-page="currentPage"
+          :page-size="pageSize"
+          :total="total"
+          :disabled="loading"
+          @current-change="load"
+          ><span>{{ currentPage }} / {{ Math.ceil(total / pageSize) }}</span></el-pagination
         >
-          <strong>{{ item.title }}</strong
-          ><span>{{ format(item.period_end) }}</span
-          ><el-tag size="small" :type="item.status === 'READY' ? 'success' : 'warning'">{{
-            item.status
-          }}</el-tag></button
-        ><el-empty v-if="!reports.length" description="当前筛选范围暂无已生成的报告" />
       </aside>
       <article class="tech-panel report-content">
         <template v-if="selected?.snapshot"
@@ -235,11 +254,24 @@ onMounted(async () => {
   gap: 16px;
 }
 .report-list {
+  align-self: start;
+  min-width: 0;
+}
+.report-list .el-pagination {
+  justify-content: center;
+  margin-top: 10px;
+}
+.report-items {
+  max-height: clamp(280px, 60vh, 680px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-.report-list button {
+.report-items button {
+  flex-shrink: 0;
+  overflow-wrap: anywhere;
   display: grid;
   grid-template-columns: 1fr auto;
   gap: 7px;
@@ -313,6 +345,9 @@ onMounted(async () => {
   line-height: 1.7;
 }
 @media (max-width: 850px) {
+  .report-items {
+    max-height: 32vh;
+  }
   .report-grid {
     grid-template-columns: 1fr;
   }

@@ -84,6 +84,7 @@ export const useAuthStore = defineStore('auth', () => {
     loading,
     isAuthenticated,
     isAdmin,
+    canUseAssistant: computed(() => isAdmin.value || user.value?.can_use_assistant === true),
     canWrite,
     initialize,
     login,

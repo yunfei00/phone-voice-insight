@@ -20,7 +20,7 @@ from rest_framework.renderers import JSONRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
 
-from apps.accounts.permissions import IsAdministrator
+from apps.accounts.permissions import CanUseAssistant, IsAdministrator
 from apps.analysis.models import StructuredPoolMember
 from apps.analysis.services.model_pool import member_status_rows
 from apps.assistant import benchmark
@@ -399,7 +399,7 @@ class RagIndexViewSet(viewsets.ViewSet):
 
 class AssistantConversationViewSet(viewsets.ModelViewSet):
     serializer_class = AssistantConversationSerializer
-    permission_classes = (IsAdministrator,)
+    permission_classes = (CanUseAssistant,)
 
     def get_queryset(self):  # type: ignore[no-untyped-def]
         return (
@@ -423,7 +423,7 @@ class AssistantConversationViewSet(viewsets.ModelViewSet):
         message.save(update_fields=["rating", "updated_at"])
         return Response(message.rating)
 
-    @action(detail=False, methods=("get", "post"))
+    @action(detail=False, methods=("get", "post"), permission_classes=(IsAdministrator,))
     def evaluations(self, request: Request) -> Response:
         user = cast(DjangoUser, request.user)
         runs = AssistantBenchmark.objects.filter(user=user)

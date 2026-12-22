@@ -535,7 +535,16 @@ def test_dashboard_visibility_is_independent_and_enforced(api_client, dashboard_
         client.patch(f"/api/v1/products/{product.pk}/", {"show_in_dashboard": False}, format="json").status_code == 403
     )
     assert client.get("/api/v1/reviews/").status_code == 403
-    assert client.get("/api/v1/assistant/conversations/").status_code == 403
+    assert client.get("/api/v1/assistant/conversations/").status_code == 200
+    from apps.assistant.tools import execute_tool
+
+    rows = execute_tool("list_products", {}, dashboard_scope=True)["products"]
+    assert product.pk in {row["id"] for row in rows}
+    assert second_product.pk not in {row["id"] for row in rows}
+    with pytest.raises(ValueError):
+        execute_tool("get_product_overview", {"product_id": second_product.pk}, dashboard_scope=True)
+    with pytest.raises(ValueError):
+        execute_tool("get_post_detail", {"post_id": 1}, dashboard_scope=True)
     assert client.get("/api/v1/page-preferences/products/").status_code == 403
     assert (
         api_client.put(

@@ -228,7 +228,10 @@ def test_discovery_preserves_owner_and_blocks_unsafe_cleanup(
 
 @pytest.mark.django_db
 @override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=True)
-def test_mock_forum_three_pages_resume_and_rematch(product: Product, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("pages", [1, 2345])
+def test_mock_forum_three_pages_resume_and_rematch(
+    product: Product, monkeypatch: pytest.MonkeyPatch, pages: int
+) -> None:
     monkeypatch.setattr(
         "apps.collection.services.honor_full.shutil.disk_usage",
         lambda _: SimpleNamespace(free=20 * 1024**3, used=40 * 1024**3, total=60 * 1024**3),
@@ -243,7 +246,7 @@ def test_mock_forum_three_pages_resume_and_rematch(product: Product, monkeypatch
         name="模拟共享版块",
         target_type="PRODUCT_FORUM",
         target_url="https://club.honor.com/cn/forum-5268-1.html?filter=dateline",
-        config_json={"full_chunk_reply_pages": 1, "min_free_gib": 1},
+        config_json={"full_chunk_topic_pages": 1, "full_chunk_reply_pages": 1, "min_free_gib": 1},
     )
     requests: Counter[str] = Counter()
 
@@ -251,8 +254,8 @@ def test_mock_forum_three_pages_resume_and_rematch(product: Product, monkeypatch
         path = request.url.path
         requests[path] += 1
         if "forum-" in path:
-            html = """
-            <div id="fd_page_top"><a href="forum-5268-1.html?filter=dateline">1</a></div>
+            html = f"""
+            <div id="fd_page_top"><a href="forum-5268-{pages}.html?filter=dateline">{pages}</a></div>
             <div id="threadlisttableid" summary="forum_5268">
             <div id="normalthread_120"><a class="list-tit" href="thread-120-1-1.html">反馈</a></div></div>
             """
@@ -281,6 +284,11 @@ def test_mock_forum_three_pages_resume_and_rematch(product: Product, monkeypatch
     first = run_collection(task.pk)
     assert first.continuation_required
     task.refresh_from_db()
+    if pages > 1:
+        assert task.last_checkpoint["expected_topic_pages"] == pages
+        assert task.last_checkpoint["next_topic_page"] == 2
+        assert sum(requests.values()) == 1
+        return
     assert task.discovered_threads.get().next_reply_page == 2
     progress = CollectionTaskSerializer(task).data["progress"]
     assert progress["percentage"] == 30

@@ -1,3 +1,4 @@
+from django.conf import settings
 from rest_framework.permissions import SAFE_METHODS, BasePermission
 from rest_framework.request import Request
 
@@ -46,6 +47,18 @@ class RoleBasedAccessPermission(BasePermission):
             "DashboardReportDetailView",
             "DashboardOperationsView",
         }
+
+
+def can_use_assistant(user: object) -> bool:
+    return bool(
+        getattr(user, "is_authenticated", False)
+        and (settings.ASSISTANT_OPEN_TO_ALL or get_user_role(user) == UserRole.ADMIN)
+    )
+
+
+class CanUseAssistant(BasePermission):
+    def has_permission(self, request: Request, view: object) -> bool:  # noqa: ARG002
+        return can_use_assistant(request.user)
 
 
 class IsAdministrator(BasePermission):

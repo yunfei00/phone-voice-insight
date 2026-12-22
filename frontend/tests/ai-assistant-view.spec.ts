@@ -13,6 +13,7 @@ import {
 } from '@/api'
 import AIAssistantView from '@/views/AIAssistantView.vue'
 
+vi.mock('@/stores/auth', () => ({ useAuthStore: () => ({ isAdmin: true }) }))
 vi.mock('vue-router', () => ({
   useRoute: () => ({
     query: { product_id: '1', start_date: '2026-10-01', end_date: '2026-10-29' },

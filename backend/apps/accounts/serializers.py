@@ -6,7 +6,7 @@ from django.db import transaction
 from rest_framework import serializers
 
 from apps.accounts.models import AIProviderName, UserAIConfiguration, UserProfile, UserRole
-from apps.accounts.permissions import get_user_role
+from apps.accounts.permissions import can_use_assistant, get_user_role
 
 User = get_user_model()
 
@@ -34,6 +34,7 @@ class UserSerializer(serializers.ModelSerializer):
     def to_representation(self, instance: AbstractBaseUser) -> dict[str, Any]:
         data = super().to_representation(instance)
         data["role"] = get_user_role(instance)
+        data["can_use_assistant"] = can_use_assistant(instance)
         return data
 
     def validate_password(self, value: str) -> str:

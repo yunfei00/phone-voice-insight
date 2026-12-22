@@ -12,7 +12,7 @@ from django.db.models.functions import Coalesce, TruncDate
 from django.shortcuts import get_object_or_404
 from django.utils import timezone
 from langchain_core.tools import StructuredTool
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
 from apps.analysis.models import OpinionAspect
 from apps.assistant.rag import hybrid_search
@@ -30,7 +30,12 @@ from apps.reviews.services.thread_tree import (
 from apps.sources.models import DataSource
 
 
-class ToolInput(BaseModel):
+class ScopedInput(BaseModel):
+    # Never accept visibility controls from model-generated arguments.
+    _dashboard_scope: bool = PrivateAttr(default=False)
+
+
+class ToolInput(ScopedInput):
     model_config = ConfigDict(extra="forbid")
     product_id: int | None = Field(default=None, ge=1)
     source_id: int | None = Field(default=None, ge=1)
@@ -89,7 +94,7 @@ class SentimentTrendsInput(ToolInput):
     pass
 
 
-class ListProductsInput(BaseModel):
+class ListProductsInput(ScopedInput):
     model_config = ConfigDict(extra="forbid")
     search: str | None = Field(default=None, max_length=80)
     limit: int = Field(default=50, ge=1, le=100)
@@ -147,8 +152,12 @@ TOOL_DESCRIPTIONS = {
 
 def _params(value: ToolInput) -> dict[str, Any]:
     params = {key: item for key, item in value.model_dump().items() if item not in (None, "")}
+    if value._dashboard_scope:
+        params["_dashboard_scope"] = True
     if params.pop("all_time", False) or not (value.start_date and value.end_date):
         queryset = ReviewRecord.objects.all()
+        if value._dashboard_scope:
+            queryset = queryset.filter(product__in=report_services.visible_products())
         if isinstance(value, CompareProductsInput):
             queryset = queryset.filter(product_id__in=value.product_ids)
         elif value.product_id:
@@ -191,6 +200,8 @@ def _validate_scope(value: ToolInput) -> None:
 
 def list_products(value: ListProductsInput) -> dict[str, Any]:
     queryset = Product.objects.filter(is_active=True).order_by("name")
+    if value._dashboard_scope:
+        queryset = report_services.visible_products().order_by("name")
     if value.search:
         queryset = queryset.filter(name__icontains=value.search.strip())
     rows = list(
@@ -366,6 +377,8 @@ def search_feedback(value: SearchFeedbackInput) -> dict[str, Any]:
     category = str(params.pop("category", "")).upper()
     limit = int(params.pop("limit", 10))
     queryset = published_feedback_reviews().select_related("product", "source")
+    if value._dashboard_scope:
+        queryset = queryset.filter(product__in=report_services.visible_products())
     start, end, _, _ = report_services.parse_range(params)
     queryset = queryset.filter(
         Q(published_at__gte=start, published_at__lt=end)
@@ -540,7 +553,10 @@ def _build_langchain_tool(name: str) -> StructuredTool:
 LANGCHAIN_TOOLS: dict[str, StructuredTool] = {name: _build_langchain_tool(name) for name in TOOL_MODELS}
 
 
-def tool_specs() -> list[dict[str, Any]]:
+RAW_TOOLS = {"query_posts", "get_post_detail"}
+
+
+def tool_specs(*, dashboard_scope: bool = False) -> list[dict[str, Any]]:
     return [
         {
             "type": "function",
@@ -551,6 +567,7 @@ def tool_specs() -> list[dict[str, Any]]:
             },
         }
         for name, model in TOOL_MODELS.items()
+        if not dashboard_scope or name not in RAW_TOOLS
     ]
 
 
@@ -725,7 +742,7 @@ def _chart_spec(name: str, result: dict[str, Any]) -> dict[str, Any] | None:
     return chart
 
 
-def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+def execute_tool(name: str, arguments: dict[str, Any], *, dashboard_scope: bool = False) -> dict[str, Any]:
     model = TOOL_MODELS.get(name)
     handler = TOOL_HANDLERS.get(name)
     if model is None or handler is None:
@@ -744,7 +761,21 @@ def execute_tool(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
             ),
         )
     started = time.perf_counter()
-    result = LANGCHAIN_TOOLS[name].invoke(arguments)
+    if dashboard_scope:
+        if name in RAW_TOOLS:
+            raise ValueError("普通用户仅可检索已发布反馈")
+        value = model.model_validate(arguments)
+        if not isinstance(value, ScopedInput):
+            raise ValueError("工具不可用")
+        value._dashboard_scope = True
+        ids = set(value.product_ids) if isinstance(value, CompareProductsInput) else set()
+        if isinstance(value, ToolInput) and value.product_id:
+            ids.add(value.product_id)
+        if ids and report_services.visible_products().filter(pk__in=ids).count() != len(ids):
+            raise ValueError("产品不可用")
+        result = handler(value)
+    else:
+        result = LANGCHAIN_TOOLS[name].invoke(arguments)
     result.setdefault("status", "ok")
     result.setdefault("meta", {})["tool_elapsed_ms"] = round((time.perf_counter() - started) * 1000)
     chart = _chart_spec(name, result)

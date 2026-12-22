@@ -17,6 +17,8 @@ from django.utils import timezone
 from pydantic import ValidationError
 from rest_framework.exceptions import ValidationError as DRFValidationError
 
+from apps.accounts.models import UserRole
+from apps.accounts.permissions import get_user_role
 from apps.assistant import dialogue, investigation
 from apps.assistant.model_pool import candidates, mark_failed, mark_success
 from apps.assistant.models import (
@@ -31,6 +33,7 @@ from apps.assistant.security import validate_ai_endpoint
 from apps.assistant.service_health import mark_service_failed, service_cooling
 from apps.assistant.tools import TOOL_MODELS, execute_tool, tool_specs
 from apps.products.models import Product
+from apps.reports.services import visible_products
 from apps.sources.models import DataSource
 
 SYSTEM_PROMPT = """你是 Phone Voice Insight 的只读数据分析助手。
@@ -180,6 +183,8 @@ class AssistantOrchestrator:
 
     def __init__(self, conversation: AssistantConversation, response_message: AssistantMessage) -> None:
         self.conversation = conversation
+        self.dashboard_scope = get_user_role(conversation.user) != UserRole.ADMIN
+        self.products = visible_products() if self.dashboard_scope else Product.objects.filter(is_active=True)
         self.response_message = response_message
         self.profiles = candidates()
         self.settings: AssistantProviderSettings
@@ -269,7 +274,7 @@ class AssistantOrchestrator:
             elif date_filters.get("start_date") or date_filters.get("end_date"):
                 date_context += "\n本次查询时间范围由服务端根据用户表达解析，必须严格使用该时间范围。"
             catalog = {
-                "products": list(Product.objects.filter(is_active=True).values("id", "name")[:100]),
+                "products": list(self.products.values("id", "name")[:100]),
                 "sources": list(DataSource.objects.filter(is_active=True).values("id", "name")[:100]),
             }
             resolved_scope = dict(scope)
@@ -316,7 +321,8 @@ class AssistantOrchestrator:
                     self._activate(profile, len(self.profiles) - index, planning=True)
                     try:
                         native_plan = self.client.plan_with_tools(
-                            planning_messages, [dialogue.intent_spec(), *tool_specs()]
+                            planning_messages,
+                            [dialogue.intent_spec(), *tool_specs(dashboard_scope=self.dashboard_scope)],
                         )
                     except AIProviderError as exc:
                         # A model can support chat but not native function calling.
@@ -356,7 +362,7 @@ class AssistantOrchestrator:
             if scope.get("all_time"):
                 date_context += " 本次查询全部历史。"
             ids = scope.get("product_ids") or ([scope["product_id"]] if scope.get("product_id") else [])
-            selected = list(Product.objects.filter(is_active=True, pk__in=ids).values("id", "name"))
+            selected = list(self.products.filter(pk__in=ids).values("id", "name"))
             if len(selected) != len(ids):
                 raise ValueError("产品不存在或已停用")
             if scope.get("source_id") and not DataSource.objects.filter(is_active=True, pk=scope["source_id"]).exists():
@@ -475,7 +481,7 @@ class AssistantOrchestrator:
                 }
                 mode = route_mode
                 try:
-                    result = execute_tool(tool_name, tool_arguments)
+                    result = execute_tool(tool_name, tool_arguments, dashboard_scope=self.dashboard_scope)
                 except (ValueError, ValidationError):
                     if mode != "native_tool_call":
                         raise
@@ -485,7 +491,7 @@ class AssistantOrchestrator:
                     elif date_filters and "start_date" in TOOL_MODELS[tool_name].model_fields:
                         _apply_time_filters(tool_arguments, date_filters)
                     mode = "validated_fallback"
-                    result = execute_tool(tool_name, tool_arguments)
+                    result = execute_tool(tool_name, tool_arguments, dashboard_scope=self.dashboard_scope)
                 inquiry.record(tool_name, tool_arguments, result)
                 for item in _extract_evidence(result):
                     evidence_key = (item.get("review_id"), item.get("source_url"))
@@ -754,6 +760,9 @@ class AssistantOrchestrator:
                 "评价",
             )
         ):
+            if self.dashboard_scope:
+                arguments["keyword"] = _keyword(question)[:120] or question[:120]
+                return "search_feedback", arguments
             arguments["query"] = _keyword(question)
             return "query_posts", arguments
         if any(marker in question for marker in ("问题", "关注", "不满", "投诉", "严重")):

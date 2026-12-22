@@ -38,7 +38,7 @@ export const routes: RouteRecordRaw[] = [
         path: 'ai-assistant',
         name: 'ai-assistant',
         component: () => import('@/views/AIAssistantView.vue'),
-        meta: { title: 'AI 智能助手', adminOnly: true },
+        meta: { title: 'AI 智能助手' },
       },
       {
         path: 'comparison',
@@ -137,6 +137,7 @@ router.beforeEach(async (to) => {
   await auth.initialize()
   if (to.meta.public) return auth.isAuthenticated ? '/dashboard' : true
   if (!auth.isAuthenticated) return { name: 'login', query: { redirect: to.fullPath } }
+  if (to.name === 'ai-assistant' && !auth.canUseAssistant) return '/dashboard'
   if (to.meta.adminOnly && !auth.isAdmin) return '/dashboard'
   if (to.meta.writeOnly && !auth.canWrite) return '/dashboard'
   return true

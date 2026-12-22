@@ -417,8 +417,13 @@ def run_honor_full_chunk(
                         expected_pages = min(advertised, task.requested_pages or 5)
                     else:
                         expected_pages = advertised
-                    if expected_pages > fallback_limit:
-                        raise CollectorError("版块分页超过安全上限", code="FORUM_PAGE_LIMIT")
+                    forum_limit = _config_int(config, "full_forum_max_pages", 10000, 100000)
+                    if expected_pages > forum_limit:
+                        raise CollectorError(
+                            f"版块计划采集 {expected_pages} 页超过安全上限 {forum_limit} 页。"
+                            "请核实分页后调整 full_forum_max_pages",
+                            code="FORUM_PAGE_LIMIT",
+                        )
                     page_count_reliable = True
             elif not is_valid_topic_page(html):
                 raise CollectorError(

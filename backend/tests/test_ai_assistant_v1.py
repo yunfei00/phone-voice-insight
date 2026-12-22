@@ -222,7 +222,14 @@ def test_admin_selects_shared_assistant_model_and_viewer_cannot_modify(api_clien
         {"title": "普通用户对话", "model_profile": profile.id, "use_default_model": False},
         format="json",
     )
-    assert conversation.status_code == 403
+    assert conversation.status_code == 201
+    assert client.get("/api/v1/assistant/conversations/evaluations/").status_code == 403
+    assert client.post("/api/v1/assistant/conversations/evaluations/").status_code == 403
+
+    assert client.get("/api/v1/auth/me/").data["can_use_assistant"] is True
+    with override_settings(ASSISTANT_OPEN_TO_ALL=False):
+        assert client.get("/api/v1/auth/me/").data["can_use_assistant"] is False
+        assert client.get("/api/v1/assistant/conversations/").status_code == 403
 
 
 def test_ai_endpoint_blocks_private_address_and_allows_approved_ollama() -> None:
@@ -1116,3 +1123,27 @@ def test_v23_rating_owner_and_permissions(api_client: APIClient) -> None:
     profile.save()
     assert other.get(endpoint).status_code == 403
     assert api_client.post(url, {**body, "value": "clear"}, format="json").data == {}
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_viewer_chat_uses_shared_model_and_visible_products(api_client: APIClient, product: Product) -> None:
+    cache.clear()
+    admin = current_user(api_client)
+    create_conversation(admin, create_profile(admin))
+    product.show_in_dashboard = True
+    product.save()
+    Product.objects.create(brand=product.brand, name="隐藏机型", normalized_name="PRIVATE")
+    viewer = get_user_model().objects.create_user(username="chat-viewer")
+    UserProfile.objects.create(user=viewer, role=UserRole.VIEWER)
+    api_client.force_authenticate(viewer)
+    conversation = create_conversation(viewer)
+    with patch.object(AssistantProviderClient, "plan_with_tools", return_value=("list_products", {})):
+        response = api_client.post(
+            f"/api/v1/assistant/conversations/{conversation.id}/chat/",
+            {"request_id": str(uuid.uuid4()), "content": "有哪些产品"},
+            format="json",
+        )
+        assert consume_sse(response)[-1]["type"] == "done"
+    answer = conversation.messages.get(role="ASSISTANT").content
+    assert product.name in answer
+    assert "隐藏机型" not in answer

@@ -430,7 +430,7 @@ onBeforeUnmount(() => {
       </div>
       <div class="hero-actions">
         <el-button
-          v-if="auth.isAdmin"
+          v-if="auth.canUseAssistant"
           :icon="ChatDotRound"
           @click="router.push({ path: '/ai-assistant', query: { ...filters } })"
           >向 AI 提问</el-button

@@ -134,11 +134,16 @@ vi.mock('@/api', () => ({
 const expectedNavigationLabels = [
   '智能驾驶舱',
   '通信智能看板',
+  'AI智能助手',
   '产品对比中心',
   '用户问题洞察',
   'AI洞察报告',
 ]
-async function mountApp(path = '/dashboard', role: 'ADMIN' | 'ANALYST' | 'VIEWER' = 'VIEWER') {
+async function mountApp(
+  path = '/dashboard',
+  role: 'ADMIN' | 'ANALYST' | 'VIEWER' = 'VIEWER',
+  enabled = true,
+) {
   const container = document.createElement('div')
   document.body.appendChild(container)
   const app = createApp(App)
@@ -154,6 +159,7 @@ async function mountApp(path = '/dashboard', role: 'ADMIN' | 'ANALYST' | 'VIEWER
     first_name: '',
     last_name: '',
     role,
+    can_use_assistant: enabled,
     is_active: true,
     last_login: null,
     date_joined: '2026-01-01T00:00:00Z',
@@ -192,15 +198,19 @@ describe('App', () => {
     app.unmount()
   })
 
-  it('AI智能助手仅管理员可见且普通用户不能直接访问', async () => {
-    const viewer = await mountApp('/ai-assistant', 'VIEWER')
+  it('AI智能助手按服务端权限控制菜单和直接访问', async () => {
+    const allowed = await mountApp('/ai-assistant', 'VIEWER')
+    expect(router.currentRoute.value.path).toBe('/ai-assistant')
+    expect(allowed.container.textContent).not.toContain('评测中心')
+    allowed.app.unmount()
+    const viewer = await mountApp('/ai-assistant', 'VIEWER', false)
     await nextTick()
     expect(router.currentRoute.value.path).toBe('/dashboard')
     expect(viewer.container.textContent).not.toContain('AI智能助手')
     viewer.app.unmount()
 
     const analyst = await mountApp('/dashboard', 'ANALYST')
-    expect(analyst.container.textContent).not.toContain('AI智能助手')
+    expect(analyst.container.textContent).toContain('AI智能助手')
     analyst.app.unmount()
 
     const admin = await mountApp('/dashboard', 'ADMIN')

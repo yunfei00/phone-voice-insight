@@ -238,7 +238,7 @@ describe('V1 Dashboard pages', () => {
       },
     }
     vi.mocked(getInsightReports).mockResolvedValue({
-      count: 1,
+      count: 17,
       next: null,
       previous: null,
       results: [report],
@@ -370,7 +370,14 @@ describe('V1 Dashboard pages', () => {
   it('报告列表与确定性报告详情可读取', async () => {
     const { app, container } = mount(InsightReportsView)
     await flush()
-    expect(getInsightReports).toHaveBeenCalled()
+    expect(getInsightReports).toHaveBeenCalledWith(
+      expect.objectContaining({ page: 1, page_size: 8 }),
+    )
+    container.querySelector<HTMLButtonElement>('.report-list .btn-next')?.click()
+    await flush()
+    expect(getInsightReports).toHaveBeenLastCalledWith(
+      expect.objectContaining({ page: 2, page_size: 8 }),
+    )
     expect(getInsightReport).toHaveBeenCalledWith(1)
     expect(container.textContent).toContain('重点问题 TOP 3')
     app.unmount()

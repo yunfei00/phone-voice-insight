@@ -15,6 +15,7 @@ import {
   streamAssistantChat,
   updateAssistantConversation,
 } from '@/api'
+import { useAuthStore } from '@/stores/auth'
 import AssistantBenchmark from '@/components/assistant/AssistantBenchmark.vue'
 import AnswerActions from '@/components/assistant/AnswerActions.vue'
 import AssistantComposer from '@/components/assistant/AssistantComposer.vue'
@@ -24,6 +25,7 @@ import AssistantSidebar from '@/components/assistant/AssistantSidebar.vue'
 import AssistantToolResult from '@/components/assistant/AssistantToolResult.vue'
 import type { AssistantConversation, AssistantMessage } from '@/types/api'
 
+const auth = useAuthStore()
 const route = useRoute()
 const conversations = ref<AssistantConversation[]>([])
 const activeId = ref('')
@@ -317,7 +319,7 @@ onMounted(loadBase)
           </h1>
           <p>基于真实用户声音数据回答，统计结论均可追溯</p>
         </div>
-        <AssistantBenchmark />
+        <AssistantBenchmark v-if="auth.isAdmin" />
       </header>
       <section ref="chatScroll" class="chat-scroll" v-loading="messagesLoading">
         <el-alert v-if="loadError" :title="loadError" type="error" :closable="false">

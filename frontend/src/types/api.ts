@@ -14,6 +14,7 @@ export interface UserAccount {
   first_name: string
   last_name: string
   role: UserRole
+  can_use_assistant?: boolean
   is_active: boolean
   last_login: string | null
   date_joined: string

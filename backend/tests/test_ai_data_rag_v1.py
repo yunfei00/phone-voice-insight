@@ -259,6 +259,7 @@ def test_rag_status_api_reports_counts(
 )
 def test_controlled_route_uses_whitelisted_tool(question: str, expected: str) -> None:
     orchestrator = object.__new__(AssistantOrchestrator)
+    orchestrator.dashboard_scope = False
     with patch("apps.assistant.orchestrator.Product.objects") as products:
         products.filter.return_value.values_list.return_value.__getitem__.return_value = [1, 2]
         assert orchestrator._fallback_route(question, {})[0] == expected
