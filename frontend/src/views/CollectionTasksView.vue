@@ -447,6 +447,7 @@ function baselineText(target: CollectionTargetState): string {
 
 function currentStatus(target: CollectionTargetState): string {
   if (target.active_task_status === 'PENDING') {
+    if (activeTask(target)?.last_checkpoint?.resume_at) return '访问受限，等待补采'
     return activeTask(target)?.error_message?.includes('RECOVERY:') ? '等待恢复采集' : '等待中'
   }
   if (target.active_task_status === 'RUNNING')
@@ -625,6 +626,7 @@ function taskProgress(target: CollectionTargetState): string {
 
 function collectionPhase(task: CollectionTask): string {
   if (task.status === 'PENDING') {
+    if (task.last_checkpoint?.resume_at) return '等待自动补采'
     return task.error_message?.includes('RECOVERY:') ? '等待从检查点恢复' : '等待调度'
   }
   if (task.status === 'PAUSED') return '已暂停'
@@ -641,6 +643,10 @@ function collectionPhase(task: CollectionTask): string {
 
 function discoveryProgress(task: CollectionTask): string {
   const progress = task.progress
+  const deferred =
+    progress?.deferred_threads || progress?.deferred_pages
+      ? ` · 待自动补采 ${progress.deferred_pages ?? 0} 页、${progress.deferred_threads ?? 0} 帖`
+      : ''
   if (progress?.phase === 'incremental') {
     const pages = `已扫描 ${progress.scanned_pages} / ${progress.total_pages ?? '未知'} 页`
     const threads = `已处理 ${progress.processed_threads} 帖（上限 ${progress.total_threads}）`
@@ -650,14 +656,14 @@ function discoveryProgress(task: CollectionTask): string {
     const processed = `已处理帖子 ${progress.processed_threads} / ${progress.total_threads}`
     const reused = `直接跳过旧帖 ${progress.reused_threads}`
     const blocked = `访问受限跳过 ${progress.blocked_threads ?? 0}`
-    return `${processed} · ${reused} · ${blocked} · 待重试/失败 ${progress.failed_threads}`
+    return `${processed} · ${reused} · ${blocked} · 待重试/失败 ${progress.failed_threads}${deferred}`
   }
   const checkpoint = task.last_checkpoint || {}
   const scanned = Number(checkpoint.scanned_topic_pages || 0)
   const expected = Number(checkpoint.expected_topic_pages || 0)
   return expected > 0
-    ? `列表扫描 ${scanned} / ${expected} 页`
-    : `已扫描 ${scanned} 页，正在确定总数`
+    ? `列表扫描 ${scanned} / ${expected} 页${deferred}`
+    : `已扫描 ${scanned} 页，正在确定总数${deferred}`
 }
 
 function startPolling(): void {

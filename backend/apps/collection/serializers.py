@@ -102,6 +102,7 @@ class CollectionTaskSerializer(serializers.ModelSerializer):
             processed=Count("id", filter=Q(status__in=("SUCCESS", "SKIPPED", "BLOCKED_SKIPPED"))),
             reused=Count("id", filter=Q(listing_data__reused_existing=True)),
             failed=Count("id", filter=Q(status="FAILED")),
+            deferred=Count("id", filter=Q(retry_at__isnull=False)),
             blocked=Count("id", filter=Q(status="BLOCKED_SKIPPED")),
         )
         total, processed = counts["total"], counts["processed"]
@@ -137,6 +138,8 @@ class CollectionTaskSerializer(serializers.ModelSerializer):
             "total_threads": total,
             "reused_threads": max(counts["reused"], int(checkpoint.get("fast_skipped_threads", 0))),
             "failed_threads": counts["failed"],
+            "deferred_threads": counts["deferred"],
+            "deferred_pages": len(checkpoint.get("deferred_pages", {})),
             "blocked_threads": counts["blocked"],
         }
 

@@ -21,6 +21,7 @@ from collectors.honor_club.parser import extract_thread_page_count, is_valid_thr
 from django.db import transaction
 from django.db.models import Max, Q
 from django.utils import timezone
+from django.utils.dateparse import parse_datetime
 
 from apps.collection.models import (
     CollectionRun,
@@ -144,6 +145,9 @@ def _start_run(task_id: int, dispatch_token: UUID) -> tuple[CollectionTask, Coll
             raise CollectionStopRequested()
         if task.status != CollectionStatus.PENDING or task.dispatch_token != dispatch_token:
             raise DuplicateCollectionExecution(f"任务 #{task.id} 的派发消息已失效")
+        if task.resume_at and task.resume_at > timezone.now():
+            raise DuplicateCollectionExecution("尚未到自动补采时间")
+        task.resume_at = None
         claim_existing_task(task)
         execution_token = uuid4()
         task.execution_token = execution_token
@@ -174,6 +178,7 @@ def _start_run(task_id: int, dispatch_token: UUID) -> tuple[CollectionTask, Coll
         task.save(
             update_fields=(
                 "status",
+                "resume_at",
                 "started_at",
                 "finished_at",
                 "success_count",
@@ -367,11 +372,19 @@ def _finish_continuation(task_id: int, run_id: int) -> None:
         task.transition_to(CollectionStatus.SUCCESS)
         task.transition_to(CollectionStatus.PENDING)
         execution_token = run.execution_token
-        refresh_source_lease(task_id, execution_token)
         task.execution_token = None
         task.heartbeat_at = None
         task.waiting_reason = "等待下一采集分块"
-        task.save(update_fields=("status", "execution_token", "heartbeat_at", "waiting_reason", "updated_at"))
+        resume = task.last_checkpoint.get("resume_at")
+        if resume:
+            task.resume_at = parse_datetime(resume)
+            task.waiting_reason = f"访问受限 · 预计 {timezone.localtime(task.resume_at):%m-%d %H:%M} 自动补采"
+            release_source_lease(task_id, execution_token)
+        else:
+            refresh_source_lease(task_id, execution_token)
+        task.save(
+            update_fields=("status", "execution_token", "heartbeat_at", "waiting_reason", "resume_at", "updated_at")
+        )
         run.status = CollectionStatus.SUCCESS
         run.finished_at = finished_at
         run.save(update_fields=("status", "finished_at"))

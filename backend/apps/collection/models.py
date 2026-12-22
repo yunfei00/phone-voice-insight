@@ -96,6 +96,7 @@ class CollectionTask(TimeStampedModel):
     )
     requested_limit = models.PositiveIntegerField("计划采集条数", null=True, blank=True)
     requested_pages = models.PositiveIntegerField("计划采集页数", null=True, blank=True)
+    resume_at = models.DateTimeField("自动恢复时间", null=True, blank=True)
     waiting_reason = models.CharField("等待原因", max_length=120, blank=True)
     dispatch_token = models.UUIDField("派发令牌", null=True, blank=True, editable=False)
     dispatched_at = models.DateTimeField("最近派发时间", null=True, blank=True)
@@ -175,6 +176,7 @@ class CollectionTargetState(TimeStampedModel):
         choices=CollectionTargetStatus.choices,
         default=CollectionTargetStatus.NOT_INITIALIZED,
     )
+    recovery_hours = models.PositiveSmallIntegerField("最近成功补采间隔", default=1)
     full_verified = models.BooleanField("全量完整性验证通过", default=False)
     full_verified_at = models.DateTimeField("全量验证时间", null=True, blank=True)
     active_task = models.ForeignKey(
@@ -230,6 +232,7 @@ class CollectionDiscoveredThread(TimeStampedModel):
         default=DiscoveryStatus.PENDING,
     )
     attempts = models.PositiveSmallIntegerField("尝试次数", default=0)
+    retry_at = models.DateTimeField("受限补采时间", null=True, blank=True)
     next_reply_page = models.PositiveIntegerField("下一回复页", default=1)
     expected_reply_pages = models.PositiveIntegerField("预计回复页数", default=0)
     reply_pages_scanned = models.PositiveIntegerField("回复页数", default=0)
@@ -240,7 +243,10 @@ class CollectionDiscoveredThread(TimeStampedModel):
     class Meta:
         ordering = ("topic_page", "position", "id")
         constraints = [models.UniqueConstraint(fields=("task", "thread_id"), name="uniq_discovered_task_thread")]
-        indexes = [models.Index(fields=("task", "status", "attempts"), name="collect_disc_task_status")]
+        indexes = [
+            models.Index(fields=("task", "status", "attempts"), name="collect_disc_task_status"),
+            models.Index(fields=("task", "retry_at"), name="collect_due_thread"),
+        ]
 
 
 class CollectionSourceLease(TimeStampedModel):

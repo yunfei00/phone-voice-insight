@@ -159,6 +159,8 @@ export interface CollectionProgress {
   reused_threads: number
   failed_threads: number
   blocked_threads?: number
+  deferred_threads?: number
+  deferred_pages?: number
 }
 
 export interface CollectionTask {

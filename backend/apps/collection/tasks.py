@@ -50,7 +50,7 @@ def enqueue_collection_task(
 ) -> Any | None:
     """Persist a generation token before broker submission.
 
-    Only the oldest pending task for a source may be submitted. A lost broker
+    Only the oldest eligible pending task for a source may be submitted. A lost broker
     message becomes eligible again after DISPATCH_RETRY_AFTER.
     """
     with transaction.atomic():
@@ -59,17 +59,18 @@ def enqueue_collection_task(
         task = CollectionTask.objects.select_for_update().select_related("source_target").get(pk=task_id)
         if task.status != CollectionStatus.PENDING:
             return None
+        now = timezone.now()
         oldest = (
             CollectionTask.objects.filter(
                 source_target__source_id=task.source_target.source_id,
                 status=CollectionStatus.PENDING,
             )
+            .exclude(resume_at__gt=now)
             .order_by("created_at", "id")
             .first()
         )
         if oldest is None or oldest.id != task.id:
             return None
-        now = timezone.now()
         lease = CollectionSourceLease.objects.select_for_update().filter(source_id=task.source_target.source_id).first()
         if lease and source_lease_conflict(lease, task_id=task.id, now=now):
             task.waiting_reason = (
@@ -94,6 +95,7 @@ def enqueue_collection_task(
 def dispatch_next_source_task(source_id: int, *, force: bool = False) -> Any | None:
     next_task = (
         CollectionTask.objects.filter(source_target__source_id=source_id, status=CollectionStatus.PENDING)
+        .exclude(resume_at__gt=timezone.now())
         .order_by("created_at", "id")
         .first()
     )
@@ -151,7 +153,10 @@ def run_collection_task(_self: Task, task_id: int, dispatch_token: str | None = 
                 countdown = max(countdown, min(60, int(config.get("request_interval_seconds", 3))))
             except (TypeError, ValueError):
                 pass
-        enqueue_collection_task(task_id, countdown=countdown, force=True)
+        if CollectionTask.objects.filter(pk=task_id, resume_at__gt=timezone.now()).exists():
+            dispatch_next_source_task(source_id)
+        else:
+            enqueue_collection_task(task_id, countdown=countdown, force=True)
     else:
         # Process successfully persisted records even when some threads failed.
         # The reconciliation task will safely retry unfinished governance later.

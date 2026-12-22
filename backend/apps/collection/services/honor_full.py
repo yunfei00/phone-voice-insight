@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import shutil
 from dataclasses import dataclass
+from datetime import datetime, timedelta
 from typing import Any
 from uuid import UUID
 
@@ -18,9 +19,12 @@ from collectors.honor_club.parser import (
     is_valid_topic_page,
 )
 from django.db import transaction
+from django.db.models import F
+from django.utils import timezone
 from django.utils.dateparse import parse_date
+from django.utils.http import parse_http_date_safe
 
-from apps.collection.models import CollectionDiscoveredThread, CollectionTask, DiscoveryStatus
+from apps.collection.models import CollectionDiscoveredThread, CollectionTargetState, CollectionTask, DiscoveryStatus
 from apps.collection.services.orchestration import refresh_source_lease
 from apps.collection.services.review_persistence import persist_review
 from apps.reviews.models import PendingHonorReview, ReviewDiscovery, ReviewRecord
@@ -72,6 +76,12 @@ def _thread_request(target: CollectorTarget, item: CollectionDiscoveredThread, p
     )
 
 
+@dataclass
+class ThreadProgress:
+    inserted: int = 0
+    duplicates: int = 0
+
+
 def _collect_one_thread(
     *,
     source_target: SourceTarget,
@@ -79,11 +89,11 @@ def _collect_one_thread(
     target: CollectorTarget,
     item: CollectionDiscoveredThread,
     execution_token: UUID,
-) -> tuple[int, int, int, bool, bool]:
+    progress: ThreadProgress,
+) -> tuple[bool, bool]:
     from apps.collection.services.collection_runner import check_collection_stop
 
     check_collection_stop(item.task_id, execution_token)
-    inserted = duplicates = reply_pages = 0
     start_page = max(item.next_reply_page, 1)
     pages = item.expected_reply_pages
     first_page = None
@@ -99,7 +109,7 @@ def _collect_one_thread(
             item.expected_reply_pages = pages
             item.save(update_fields=("expected_reply_pages", "updated_at"))
     if pages < start_page:
-        return inserted, duplicates, reply_pages, True, True
+        return True, True
 
     page_budget = _config_int(target.config, "full_chunk_reply_pages", 20, 100)
     end_page = min(pages, start_page + page_budget - 1)
@@ -135,7 +145,7 @@ def _collect_one_thread(
                 excluded_aliases=excluded_aliases,
             )
             if not product_match:
-                return 0, 0, page_number, False, True
+                return False, True
         with transaction.atomic():
             locked = CollectionTask.objects.select_for_update().get(pk=item.task_id)
             if locked.execution_token != execution_token:
@@ -146,15 +156,14 @@ def _collect_one_thread(
             for raw_record in records if page_number == 1 else records[1:]:
                 result = persist_review(source_target, collector.normalize_record(raw_record))
                 if result.inserted:
-                    inserted += 1
+                    progress.inserted += 1
                 elif result.review is not None:
-                    duplicates += 1
-            reply_pages += 1
+                    progress.duplicates += 1
             item.reply_pages_scanned += 1
             item.next_reply_page = page_number + 1
             item.save(update_fields=("reply_pages_scanned", "next_reply_page", "updated_at"))
             refresh_source_lease(item.task_id, execution_token)
-    return inserted, duplicates, reply_pages, product_match, item.next_reply_page > pages
+    return product_match, item.next_reply_page > pages
 
 
 def _reuse_complete_thread(task: CollectionTask, source_target: SourceTarget, item: CollectionDiscoveredThread) -> bool:
@@ -348,6 +357,58 @@ def models_collected_reply_count() -> Any:
     return F("collected_reply_count")
 
 
+LIMIT_CODES = {"CHALLENGE_PAGE", "HTTP_429", "HTTP_403"}
+
+
+class ForumRecovery:
+    """Back off individual pages without holding the worker or a source lease."""
+
+    def __init__(self, task: CollectionTask, checkpoint: dict[str, Any]) -> None:
+        self.task = task
+        self.checkpoint = checkpoint
+        checkpoint.pop("resume_at", None)
+        self.pages: dict[str, dict[str, Any]] = checkpoint.get("deferred_pages", {})
+        self.hours = task.source_target.collection_state.recovery_hours if task.source_target.product_id is None else 1
+
+    def defer(self, previous: dict[str, Any], error: CollectorError) -> dict[str, Any]:
+        now = timezone.now()
+        hours = min(8, 2 * previous["hours"] if previous else self.hours)
+        due = now + timedelta(hours=hours)
+        code = error.code
+        retry_after = getattr(error, "retry_after", "").strip()
+        if retry_after:
+            if retry_after.isascii() and retry_after.isdecimal() and len(retry_after) <= 10:
+                due = max(due, now + timedelta(seconds=int(retry_after)))
+            elif (timestamp := parse_http_date_safe(retry_after)) is not None:
+                due = max(due, datetime.fromtimestamp(timestamp, tz=now.tzinfo))
+        streak = self.checkpoint.get("limit_streak", 0) + 1
+        self.checkpoint["limit_streak"] = streak
+        if code in {"HTTP_429", "HTTP_403"} or streak >= 2:
+            self.checkpoint["resume_at"] = due.isoformat()
+        return {
+            "hours": hours,
+            "due": due.isoformat(),
+            "code": code,
+            "first_blocked": previous.get("first_blocked", now.isoformat()),
+            "attempts": previous.get("attempts", 0) + 1,
+        }
+
+    def success(self, previous: dict[str, Any] | None) -> None:
+        self.checkpoint.pop("limit_streak", None)
+        if previous:
+            self.hours = previous["hours"]
+            CollectionTargetState.objects.filter(source_target_id=self.task.source_target_id).update(
+                recovery_hours=self.hours
+            )
+            self.checkpoint["last_recovery"] = {**previous, "recovered_at": timezone.now().isoformat()}
+
+    def due_page(self) -> int | None:
+        if not self.pages:
+            return None
+        key = min(self.pages, key=lambda k: self.pages[k]["due"])
+        return int(key) if datetime.fromisoformat(self.pages[key]["due"]) <= timezone.now() else None
+
+
 def run_honor_full_chunk(
     *,
     task: CollectionTask,
@@ -384,6 +445,12 @@ def run_honor_full_chunk(
     else:
         range_start = range_end = None
 
+    # A worker can stop between saving a limit and finishing its chunk.
+    if checkpoint.get("resume_at") and datetime.fromisoformat(checkpoint["resume_at"]) > timezone.now():
+        return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
+    recovery = ForumRecovery(task, checkpoint)
+    if recovery.due_page() is not None:
+        phase = "discovery"
     if phase == "discovery":
         next_page = int(checkpoint.get("next_topic_page", 1))
         page_chunk = _config_int(config, "full_chunk_topic_pages", 10, 100)
@@ -391,17 +458,42 @@ def run_honor_full_chunk(
         page_count_reliable = bool(checkpoint.get("topic_page_count_reliable", False))
         scanned_pages = int(checkpoint.get("scanned_topic_pages", 0))
         fallback_limit = _config_int(config, "full_fallback_max_topic_pages", 1000, 10000)
-        for page_number in range(next_page, next_page + page_chunk):
+        for _ in range(page_chunk):
             check_collection_stop(task.id, task.execution_token)
-            raw_page = collector.fetch_page(
-                CollectionRequest(
-                    target=target,
-                    checkpoint=CollectionCheckpoint(
-                        page=page_number,
-                        metadata={"page_kind": "topic", "topic_id": config.get("topic_id", 595)},
-                    ),
+            retry_page = recovery.due_page()
+            if shared and retry_page is None and expected_pages and next_page > expected_pages:
+                phase = checkpoint["phase"] = "collection"
+                break
+            page_number = retry_page or next_page
+            try:
+                raw_page = collector.fetch_page(
+                    CollectionRequest(
+                        target=target,
+                        checkpoint=CollectionCheckpoint(
+                            page=page_number,
+                            metadata={"page_kind": "topic", "topic_id": config.get("topic_id", 595)},
+                        ),
+                    )
                 )
-            )
+            except CollectorError as exc:
+                if not shared or exc.code not in LIMIT_CODES:
+                    raise
+                check_collection_stop(task.id, execution_token)
+                key = str(page_number)
+                entry = recovery.defer(recovery.pages.get(key, {}), exc)
+                recovery.pages[key] = entry
+                checkpoint["deferred_pages"] = recovery.pages
+                if not expected_pages:
+                    checkpoint["resume_at"] = entry["due"]
+                elif retry_page is None:
+                    next_page += 1
+                    checkpoint["next_topic_page"] = next_page
+                CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                    last_checkpoint=checkpoint
+                )
+                if checkpoint.get("resume_at"):
+                    return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
+                continue
             check_collection_stop(task.id, execution_token)
             html = _raw_text(raw_page)
             if shared:
@@ -484,7 +576,13 @@ def run_honor_full_chunk(
                             or (range_end and published.date() > range_end)
                         ):
                             continue
-                    _, created = CollectionDiscoveredThread.objects.update_or_create(
+                    # A delayed page can overlap an already processed or deferred thread.
+                    discover = (
+                        CollectionDiscoveredThread.objects.get_or_create
+                        if retry_page
+                        else CollectionDiscoveredThread.objects.update_or_create
+                    )
+                    _, created = discover(
                         task=task,
                         thread_id=str(data["thread_id"]),
                         defaults={
@@ -510,17 +608,20 @@ def run_honor_full_chunk(
                         last_checkpoint=checkpoint
                     )
                     break
-                scanned_pages = page_number
+                if shared:
+                    recovery.success(recovery.pages.pop(str(page_number), None))
+                next_page = max(next_page, page_number + 1)
+                scanned_pages = next_page - 1 - len(recovery.pages)
                 checkpoint.update(
                     {
                         "phase": "discovery",
-                        "next_topic_page": page_number + 1,
+                        "next_topic_page": next_page,
                         "expected_topic_pages": expected_pages,
                         "scanned_topic_pages": scanned_pages,
                         "topic_page_count_reliable": page_count_reliable,
                     }
                 )
-                if page_count_reliable and page_number >= expected_pages:
+                if page_count_reliable and next_page > expected_pages and recovery.due_page() is None:
                     checkpoint.update({"phase": "collection", "current_thread_id": ""})
                     CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
                         last_checkpoint=checkpoint
@@ -562,11 +663,20 @@ def run_honor_full_chunk(
                 )
                 candidates_query = candidates_query.annotate(category_order=categories)
                 order.insert(1, "category_order")
-        candidates = list(candidates_query.order_by(*order)[:chunk_size])
+        if shared:
+            candidates_query = candidates_query.exclude(retry_at__gt=timezone.now())
+            candidates_query = candidates_query.order_by(F("retry_at").asc(nulls_last=True), *order)
+        else:
+            candidates_query = candidates_query.order_by(*order)
+        candidates = list(candidates_query[:chunk_size])
         for item in candidates:
             check_collection_stop(task.id, task.execution_token)
             checkpoint["current_thread_id"] = item.thread_id
-            was_retry = item.status == DiscoveryStatus.FAILED
+            was_retry = item.status == DiscoveryStatus.FAILED or item.retry_at is not None
+            progress = ThreadProgress()
+            start_page = item.next_reply_page
+            previous = item.listing_data.pop("_access_retry", {})
+            item.retry_at = None
             with transaction.atomic():
                 check_collection_stop(task.id, execution_token)
                 if "known_existing" not in item.listing_data:
@@ -591,21 +701,24 @@ def run_honor_full_chunk(
                     if locked.execution_token != execution_token:
                         raise StaleCollectionExecution("帖子执行代次已失效")
                     check_collection_stop(task.id, task.execution_token)
-                    if _reuse_complete_thread(task, source_target, item):
+                    if not previous and _reuse_complete_thread(task, source_target, item):
                         item.status = DiscoveryStatus.SUCCESS
                         item.last_error = ""
                         item.save()
                         refresh_source_lease(task.id, execution_token)
                         continue
-                new_count, duplicate_count, _reply_pages, matched, completed = _collect_one_thread(
+                matched, completed = _collect_one_thread(
+                    progress=progress,
                     source_target=source_target,
                     collector=collector,
                     target=target,
                     item=item,
                     execution_token=execution_token,
                 )
-                inserted += new_count
-                duplicates += duplicate_count
+                if shared:
+                    recovery.success(previous)
+                inserted += progress.inserted
+                duplicates += progress.duplicates
                 if not completed:
                     item.status = DiscoveryStatus.PENDING
                 elif matched:
@@ -625,16 +738,28 @@ def run_honor_full_chunk(
             except (CollectionPauseRequested, CollectionStopRequested, StaleCollectionExecution):
                 raise
             except Exception as exc:
-                if (
-                    shared
-                    and isinstance(exc, CollectorError)
-                    and exc.code in {"HTTP_403", "HTTP_429", "CHALLENGE_PAGE"}
-                ):
+                if shared and isinstance(exc, CollectorError) and exc.code in LIMIT_CODES:
                     with transaction.atomic():
                         check_collection_stop(task.id, execution_token)
-                        task.last_checkpoint = checkpoint
-                        task.save(update_fields=("last_checkpoint", "updated_at"))
-                    raise
+                        # Earlier reply pages have committed even if a later page is limited.
+                        inserted += progress.inserted
+                        duplicates += progress.duplicates
+                        if item.next_reply_page > start_page:
+                            recovery.success(previous)
+                            previous = {}
+                        entry = recovery.defer(previous, exc)
+                        item.retry_at = datetime.fromisoformat(entry["due"])
+                        item.listing_data["_access_retry"] = entry
+                        item.last_error = f"{exc.code}: {exc}"
+                        item.status = DiscoveryStatus.PENDING
+                        item.save()
+                        checkpoint["phase"] = "collection"
+                        CollectionTask.objects.filter(pk=task.pk, execution_token=execution_token).update(
+                            last_checkpoint=checkpoint
+                        )
+                    if checkpoint.get("resume_at"):
+                        return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
+                    continue
                 item.attempts += 1
                 error_code = str(getattr(exc, "code", "COLLECTION_ERROR")).upper()
                 # A permission error on an individual detail page is terminal for
@@ -674,10 +799,19 @@ def run_honor_full_chunk(
                 retry_count += 1
             checkpoint["retry_count"] = retry_count
         checkpoint["current_thread_id"] = ""
-        if task.discovered_threads.filter(status=DiscoveryStatus.PENDING).exists():
+        pending = task.discovered_threads.filter(status=DiscoveryStatus.PENDING)
+        if pending.exclude(retry_at__gt=timezone.now()).exists():
+            checkpoint["phase"] = "collection"
             return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
         if task.discovered_threads.filter(status=DiscoveryStatus.FAILED, attempts__lt=max_attempts).exists():
             checkpoint["phase"] = "retry"
+            return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
+        due_times = [entry["due"] for entry in recovery.pages.values()]
+        first_retry = pending.order_by("retry_at").values_list("retry_at", flat=True).first()
+        if first_retry:
+            due_times.append(first_retry.isoformat())
+        if due_times:
+            checkpoint.update(phase="collection", resume_at=min(due_times))
             return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
         checkpoint["phase"] = "verification"
 

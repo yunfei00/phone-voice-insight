@@ -708,3 +708,97 @@ def test_honor_attachment_metadata_persists_and_existing_body_is_not_rewritten(p
     assert inserted.review.content == "荣耀Power2信号异常"
     assert inserted.review.raw_data["parsed_text_source"] == "title"
     assert ReviewRecord.objects.filter(source_target=target).count() == 3
+
+
+@pytest.mark.django_db
+@override_settings(HONOR_SHARED_COLLECTION_AUTHORIZED=True)
+@pytest.mark.parametrize("blocked", ["thread", "page", "first", "rate", "consecutive"])
+def test_shared_access_cooldown(blocked: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from datetime import timedelta
+
+    from django.utils import timezone
+
+    from apps.collection.tasks import enqueue_collection_task, reconcile_collection_tasks
+
+    now = timezone.now()
+    monkeypatch.setattr(timezone, "now", lambda: now)
+    monkeypatch.setattr(
+        "apps.collection.services.honor_full.shutil.disk_usage",
+        lambda _: SimpleNamespace(free=20 * 1024**3, used=40 * 1024**3, total=60 * 1024**3),
+    )
+    target = SourceTarget.objects.create(
+        source=DataSource.objects.get(code="HONOR_CLUB"),
+        name="冷却测试",
+        target_type="PRODUCT_FORUM",
+        target_url="https://club.honor.com/cn/forum-5268-1.html?filter=dateline",
+    )
+    hits: Counter[str] = Counter()
+    restricted = True
+
+    def serve(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        hits[path] += 1
+        headers = {"Content-Type": "text/html"}
+        if restricted and (
+            (blocked == "first" and "forum-5268-1." in path)
+            or (blocked == "page" and "forum-5268-2." in path)
+            or (blocked in {"thread", "rate"} and "thread-902-" in path)
+            or (blocked == "consecutive" and "thread-" in path)
+        ):
+            if blocked == "rate":
+                headers["Retry-After"] = "7200"
+            return httpx.Response(429 if blocked == "rate" else 200, text="请输入验证码", headers=headers)
+        if "forum-" in path:
+            tid = 900 + int(path.split("-")[2].split(".")[0])
+            html = f"""
+            <div id="fd_page_top"><a href="forum-5268-3.html?filter=dateline">3</a></div>
+            <div id="threadlisttableid" summary="forum_5268">
+            <div id="normalthread_{tid}"><a class="list-tit" href="thread-{tid}-1-1.html">测试</a>
+            <span class="thd-comment">0</span></div></div>"""
+        else:
+            tid = int(path.split("-")[1])
+            html = f"""<h1 id="thread_subject">荣耀Power2反馈</h1>
+            <div id="post_{tid}"><div class="authi"><em class="fmty">荣耀Power2</em></div>
+            <div id="postmessage_{tid}">信号差</div></div>"""
+        return httpx.Response(200, text=html, headers=headers)
+
+    def fresh_collector(_: str) -> HonorClubCollector:
+        return HonorClubCollector(HonorClubClient(transport=httpx.MockTransport(serve), sleeper=lambda _: None))
+
+    monkeypatch.setattr("apps.collection.services.collection_runner.get_collector", fresh_collector)
+    task = create_collection_task(source_target=target, task_type="FULL")
+    for hours in [1, 2, 4, 8, 8] if blocked == "thread" else [1]:
+        assert run_collection(task.pk).continuation_required
+        task.refresh_from_db()
+        assert task.status == "PENDING"
+        assert task.resume_at == now + timedelta(hours=2 if blocked == "rate" else hours)
+        assert not task.completion_verified
+        assert not CollectionSourceLease.objects.filter(owner_task=task).exists()
+        assert enqueue_collection_task(task.pk, force=True) is None
+        assert reconcile_collection_tasks.run()["dispatched"] == 0
+        if blocked in {"thread", "page"}:
+            assert hits["/cn/thread-903-1-1.html"] == 1
+        else:
+            assert not hits["/cn/thread-903-1-1.html"]
+        now = task.resume_at
+    restricted = False
+    monkeypatch.setattr("apps.collection.tasks.run_collection_task.apply_async", lambda **_kwargs: object())
+    assert reconcile_collection_tasks.run()["dispatched"] == 1
+    task.refresh_from_db()
+    assert task.dispatch_token
+    assert run_collection(task.pk, dispatch_token=task.dispatch_token).completion_verified
+    task.refresh_from_db()
+    assert task.resume_at is None
+    assert task.discovered_threads.filter(status="SUCCESS").count() == 3
+    assert hits["/cn/thread-903-1-1.html"] == 1
+    assert task.last_checkpoint["last_recovery"]["hours"] == hours
+    target.refresh_from_db()
+    assert target.collection_state.recovery_hours == hours
+    if blocked == "thread":
+        restricted = True
+        target.config_json = {"refresh_existing_threads": True}
+        target.save()
+        later = create_collection_task(source_target=target, task_type="INCREMENTAL")
+        assert run_collection(later.pk).continuation_required
+        later.refresh_from_db()
+        assert later.resume_at == now + timedelta(hours=8)

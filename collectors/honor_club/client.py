@@ -33,6 +33,12 @@ _CHALLENGE_MARKERS = (
 )
 
 
+class HonorAccessLimit(CollectorError):
+    def __init__(self, status: int, retry_after: str) -> None:
+        super().__init__(f"荣耀俱乐部拒绝公开页面请求 (HTTP {status})", code=f"HTTP_{status}")
+        self.retry_after = retry_after
+
+
 @dataclass(frozen=True)
 class HonorHttpResponse:
     text: str
@@ -192,10 +198,7 @@ class HonorClubClient:
 
         elapsed_ms = int((self._clock() - started) * 1000)
         if response.status_code in {403, 429}:
-            raise CollectorError(
-                f"荣耀俱乐部拒绝公开页面请求 (HTTP {response.status_code})",
-                code=f"HTTP_{response.status_code}",
-            )
+            raise HonorAccessLimit(response.status_code, response.headers.get("Retry-After", ""))
         if response.status_code >= 500:
             raise CollectorError(
                 f"荣耀俱乐部服务异常 (HTTP {response.status_code})",
