@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ChatDotRound } from '@element-plus/icons-vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import { useRoute } from 'vue-router'
 
 import {
@@ -15,6 +15,8 @@ import {
   streamAssistantChat,
   updateAssistantConversation,
 } from '@/api'
+import AssistantBenchmark from '@/components/assistant/AssistantBenchmark.vue'
+import AnswerActions from '@/components/assistant/AnswerActions.vue'
 import AssistantComposer from '@/components/assistant/AssistantComposer.vue'
 import AssistantEvidence from '@/components/assistant/AssistantEvidence.vue'
 import AssistantMarkdown from '@/components/assistant/AssistantMarkdown.vue'
@@ -107,7 +109,9 @@ async function selectConversation(id: string) {
   activeId.value = id
   messagesLoading.value = true
   try {
-    messages.value = await getAssistantMessages(id)
+    const loaded = await getAssistantMessages(id)
+    if (activeId.value !== id) return
+    messages.value = loaded
     await scrollToBottom()
   } finally {
     messagesLoading.value = false
@@ -178,7 +182,7 @@ async function send() {
   if (!content || !activeId.value || generating.value) return
   const requestId = makeUuid()
   const user = optimisticMessage('USER', content, null)
-  const answer = optimisticMessage('ASSISTANT', '', requestId)
+  const answer = reactive(optimisticMessage('ASSISTANT', '', requestId))
   messages.value.push(user, answer)
   draft.value = ''
   generating.value = true
@@ -192,8 +196,10 @@ async function send() {
         content,
       },
       (event) => {
+        if (event.message_id) answer.id = event.message_id
         if (event.type === 'status') {
-          currentStage.value = event.label || ''
+          currentStage.value =
+            (event.round ? '第 ' + event.round + ' 轮 · ' : '') + (event.label || '')
           if (event.model) answer.model_name_snapshot = event.model
         }
         if (event.type === 'reset') answer.content = ''
@@ -259,6 +265,36 @@ function useQuestion(question: string) {
   draft.value = question
 }
 
+const expanded = ref<Record<string, boolean>>({})
+const suggestions = computed(() => {
+  const last = messages.value.at(-1)
+  if (!last || last.role !== 'ASSISTANT' || last.status !== 'COMPLETED') return []
+  const data = last.tool_result
+  const parts: Record<string, unknown>[] = Array.isArray(data.results)
+    ? data.results.map((x) => x.result)
+    : [data]
+  const picks: string[] = []
+  if (parts.some((x) => Array.isArray(x.issues) && x.issues.length)) {
+    if (!last.evidence.length) picks.push('查看这些问题的原始证据')
+    if (!parts.some((x) => x.trends)) picks.push('画出这些问题的趋势图')
+    picks.push('其中通信方面呢？')
+  }
+  if (parts.some((x) => x.trends)) picks.push('这些问题环比有什么变化？')
+  if (parts.some((x) => x.overview)) picks.push('其中有哪些严重问题？')
+  if (last.evidence.length) picks.push('继续统计这些问题的分类趋势')
+  if (!picks.length) picks.push('其中有哪些主要问题？')
+  picks.push('换成最近7天')
+  return [...new Set(picks)].slice(0, 4)
+})
+function ask(question?: string) {
+  if (!question || generating.value) return
+  if (draft.value.trim()) {
+    ElMessage.warning('请先发送或清空当前草稿')
+    return
+  }
+  draft.value = question
+  void send()
+}
 onMounted(loadBase)
 </script>
 
@@ -281,6 +317,7 @@ onMounted(loadBase)
           </h1>
           <p>基于真实用户声音数据回答，统计结论均可追溯</p>
         </div>
+        <AssistantBenchmark />
       </header>
       <section ref="chatScroll" class="chat-scroll" v-loading="messagesLoading">
         <el-alert v-if="loadError" :title="loadError" type="error" :closable="false">
@@ -320,15 +357,35 @@ onMounted(loadBase)
             />
             <el-tag v-if="item.status === 'CANCELLED'" type="info">已停止生成</el-tag>
             <template v-if="Array.isArray(item.tool_result?.results)">
-              <AssistantToolResult
-                v-for="(entry, index) in item.tool_result.results"
-                :key="index"
-                :result="entry.result"
-                @drilldown="useQuestion"
-              />
+              <template v-for="(entry, index) in item.tool_result.results" :key="index">
+                <AssistantToolResult
+                  v-if="
+                    !item.tool_result.verification ||
+                    index === 0 ||
+                    (expanded[item.id] && entry.tool !== 'get_matching_evidence')
+                  "
+                  :result="entry.result"
+                  @drilldown="useQuestion"
+                />
+              </template>
+              <el-button
+                v-if="item.tool_result.verification"
+                link
+                type="primary"
+                @click="expanded[item.id] = !expanded[item.id]"
+                >{{ expanded[item.id] ? '收起核验明细' : '查看样本量与分类明细' }}</el-button
+              >
             </template>
             <AssistantToolResult v-else :result="item.tool_result || {}" @drilldown="useQuestion" />
             <AssistantEvidence :items="item.evidence" />
+            <AnswerActions
+              v-if="item.role === 'ASSISTANT' && item.status === 'COMPLETED'"
+              :message="item"
+              :conversation="activeId"
+              :latest="item.id === messages.at(-1)?.id"
+              :disabled="generating"
+              @retry="ask(messages.at(-2)?.content)"
+            />
             <small v-if="item.role === 'ASSISTANT' && item.model_name_snapshot"
               >{{ item.model_name_snapshot
               }}<span v-if="item.total_tokens"> · {{ item.total_tokens }} Token</span></small
@@ -336,8 +393,8 @@ onMounted(loadBase)
           </div>
         </article>
       </section>
-      <div v-if="messages.length" class="quick-row">
-        <button v-for="item in quickQuestions.slice(0, 3)" :key="item" @click="useQuestion(item)">
+      <div v-if="suggestions.length" class="quick-row">
+        <button v-for="item in suggestions" :key="item" :disabled="generating" @click="ask(item)">
           {{ item }}
         </button>
       </div>
@@ -564,8 +621,7 @@ onMounted(loadBase)
   }
 }
 @media (max-height: 520px) {
-  .assistant-header p,
-  .quick-row {
+  .assistant-header p {
     display: none;
   }
   .assistant-header {

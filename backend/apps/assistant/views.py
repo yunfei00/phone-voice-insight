@@ -23,9 +23,11 @@ from rest_framework.response import Response
 from apps.accounts.permissions import IsAdministrator
 from apps.analysis.models import StructuredPoolMember
 from apps.analysis.services.model_pool import member_status_rows
-from apps.assistant.model_pool import pool_status, save_pool
+from apps.assistant import benchmark
+from apps.assistant.model_pool import configured_pool, pool_status, save_pool
 from apps.assistant.models import (
     AIModelService,
+    AssistantBenchmark,
     AssistantConversation,
     AssistantMessage,
     AssistantModelProfile,
@@ -49,6 +51,7 @@ from apps.assistant.serializers import (
 from apps.assistant.service_catalog import AIModelServiceSerializer, BatchImportSerializer, import_models
 from apps.assistant.tasks import run_rag_backfill
 from apps.assistant.throttles import AssistantChatThrottle
+from apps.products.models import Product
 from apps.reviews.models import RecordType, ReviewRecord
 
 
@@ -400,11 +403,68 @@ class AssistantConversationViewSet(viewsets.ModelViewSet):
 
     def get_queryset(self):  # type: ignore[no-untyped-def]
         return (
-            AssistantConversation.objects.filter(user=cast(DjangoUser, self.request.user))
+            AssistantConversation.objects.filter(user=cast(DjangoUser, self.request.user), benchmark__isnull=True)
             .select_related("model_profile")
             .annotate(message_count=Count("messages"))
             .order_by("-last_message_at", "-updated_at")
         )
+
+    @action(detail=True, methods=("post",))
+    def rate(self, request: Request, pk: str | None = None) -> Response:  # noqa: ARG002
+        key = serializers.UUIDField().run_validation(request.data.get("message"))
+        message = get_object_or_404(
+            self.get_object().messages, pk=key, role="ASSISTANT", status=MessageStatus.COMPLETED
+        )
+        value = request.data.get("value")
+        reason = request.data.get("reason", "")
+        if value not in ("up", "down", "clear") or (value == "down" and reason not in benchmark.REASONS):
+            raise serializers.ValidationError("请选择评价和原因。")
+        message.rating = {} if value == "clear" else {"value": value, "reason": reason if value == "down" else ""}
+        message.save(update_fields=["rating", "updated_at"])
+        return Response(message.rating)
+
+    @action(detail=False, methods=("get", "post"))
+    def evaluations(self, request: Request) -> Response:
+        user = cast(DjangoUser, request.user)
+        runs = AssistantBenchmark.objects.filter(user=user)
+        profiles = [p for _, p in configured_pool() if p.available]
+        if request.method == "GET" and not request.query_params.get("id"):
+            ratings = (
+                AssistantMessage.objects.filter(conversation__user=user, role="ASSISTANT")
+                .exclude(rating={})
+                .values("rating")
+                .annotate(count=Count("pk"))
+            )
+            return Response(
+                {
+                    "models": [{"id": p.pk, "name": p.name, "model": p.model} for p in profiles],
+                    "products": list(Product.objects.filter(is_active=True).values("id", "name")),
+                    "runs": [benchmark.summary(r) for r in runs.order_by("-created_at")[:20]],
+                    "ratings": list(ratings),
+                }
+            )
+        if request.method == "POST" and request.data.get("op") == "create":
+            ids = serializers.ListField(
+                child=serializers.IntegerField(min_value=1), min_length=2, max_length=2
+            ).run_validation(request.data.get("products"))
+            products = Product.objects.filter(is_active=True).in_bulk(ids)
+            profile = next((p for p in profiles if p.pk == request.data.get("profile")), None)
+            size = request.data.get("size")
+            if len(products) != 2 or not profile or size not in (5, 100):
+                raise serializers.ValidationError("请选择有效的模型和两款不同产品。")
+            cases = benchmark.suite(products[ids[0]], products[ids[1]])
+            if size == 5:
+                cases = [cases[i] for i in (0, 1, 30, 37, 38)]
+            run = runs.create(user=user, profile=profile, model=profile.model, cases=cases)
+        else:
+            key = serializers.UUIDField().run_validation(request.query_params.get("id") or request.data.get("id"))
+            run = get_object_or_404(runs, pk=key)
+            if request.method == "POST":
+                if request.data.get("op") != "step":
+                    raise serializers.ValidationError("操作无效")
+                benchmark.step(run, serializers.IntegerField(min_value=0).run_validation(request.data.get("index")))
+                run.refresh_from_db()
+        return Response({**benchmark.summary(run), "cases": run.cases, "results": run.results})
 
     @action(detail=True, methods=("get",))
     def messages(self, request: Request, pk: str | None = None) -> Response:  # noqa: ARG002

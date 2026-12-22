@@ -1050,3 +1050,69 @@ def test_v22_follow_up_recalculates_baseline(api_client: APIClient, product: Pro
         row["arguments"]["product_id"] == product.id and row["arguments"]["category"] == "NET"
         for row in message.tool_trace
     )
+
+
+@override_settings(DEBUG=True, AI_ALLOW_FAKE_PROVIDER=True)
+def test_v23_benchmark_full_suite(
+    api_client: APIClient, product: Product, source: DataSource, source_target: SourceTarget
+) -> None:
+    from apps.assistant.benchmark import suite
+    from apps.assistant.models import AssistantBenchmark
+
+    cache.clear()
+    user = current_user(api_client)
+    profile = create_profile(user)
+    conversation = create_conversation(user, profile)
+    create_issue(product=product, source=source, target=source_target, external_id="bench", published_at=timezone.now())
+    other = Product.objects.create(
+        brand=product.brand, name="荣耀 Power", normalized_name="HONOR_POWER", series="Power"
+    )
+    assert len(suite(product, other)) == 100
+    url = "/api/v1/assistant/conversations/evaluations/"
+    with patch.object(AssistantProviderClient, "plan_with_tools") as plan:
+        assert api_client.get(url).status_code == 200
+        result = api_client.post(
+            url, {"op": "create", "size": 100, "products": [product.pk, other.pk], "profile": profile.pk}, format="json"
+        )
+        assert result.status_code == 200
+        plan.assert_not_called()
+    key = result.data["id"]
+    for index in range(100):
+        body = {"op": "step", "id": key, "index": index}
+        result = api_client.post(url, body, format="json")
+        assert result.status_code == 200, result.data
+        assert result.data["done"] == index + 1
+        if index == 0:
+            assert api_client.post(url, body, format="json").status_code == 400
+        if index == 33:
+            assert len(api_client.get("/api/v1/assistant/conversations/").data["results"]) == 1
+    assert result.data["status"] == "DONE"
+    assert result.data["failed"] == 0, [x for x in result.data["results"] if x["state"] == "失败"]
+    assert result.data["passed"] > 0 and result.data["empty"] > 0
+    assert result.data["metrics"]["上下文"] == [15, 15]
+    assert not AssistantBenchmark.objects.get(pk=key).conversation_id
+    assert not conversation.messages.exists()
+    assert AssistantConversation.objects.count() == 1
+
+
+def test_v23_rating_owner_and_permissions(api_client: APIClient) -> None:
+    user = current_user(api_client)
+    conv = create_conversation(user)
+    answer = AssistantMessage.objects.create(conversation=conv, role="ASSISTANT", content="结果")
+    url = f"/api/v1/assistant/conversations/{conv.id}/rate/"
+    body = {"message": str(answer.pk), "value": "down", "reason": "上下文丢失"}
+    assert api_client.post(url, body, format="json").status_code == 200
+    assert api_client.post(url, body, format="json").status_code == 200
+    endpoint = "/api/v1/assistant/conversations/evaluations/"
+    assert api_client.get(endpoint).data["ratings"][0]["count"] == 1
+    assert api_client.post(url, {**body, "reason": "invalid"}, format="json").status_code == 400
+    second = get_user_model().objects.create_user(username="other23")
+    profile = UserProfile.objects.create(user=second, role=UserRole.ADMIN)
+    other = APIClient()
+    other.force_authenticate(second)
+    assert other.post(url, body, format="json").status_code == 404
+    assert not other.get(endpoint).data["ratings"]
+    profile.role = UserRole.VIEWER
+    profile.save()
+    assert other.get(endpoint).status_code == 403
+    assert api_client.post(url, {**body, "value": "clear"}, format="json").data == {}

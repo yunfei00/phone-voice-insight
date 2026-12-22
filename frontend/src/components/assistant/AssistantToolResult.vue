@@ -71,16 +71,16 @@ function productMetric(row: Row, name: string): unknown {
     />
     <div v-if="overview" class="metric-grid">
       <div>
-        <span>原始反馈</span><strong>{{ overview.raw_feedback ?? 0 }}</strong>
+        <span>原始反馈</span><strong>{{ overview.raw_feedback ?? '—' }}</strong>
       </div>
       <div>
-        <span>有效反馈</span><strong>{{ overview.valid_feedback ?? 0 }}</strong>
+        <span>有效反馈</span><strong>{{ overview.valid_feedback ?? '—' }}</strong>
       </div>
       <div>
-        <span>AI 已分析</span><strong>{{ overview.ai_analyzed ?? 0 }}</strong>
+        <span>AI 已分析</span><strong>{{ overview.ai_analyzed ?? '—' }}</strong>
       </div>
       <div>
-        <span>明确问题</span><strong>{{ overview.explicit_issue_feedback ?? 0 }}</strong>
+        <span>明确问题</span><strong>{{ overview.explicit_issue_feedback ?? '—' }}</strong>
       </div>
     </div>
     <el-table

@@ -207,6 +207,7 @@ class AssistantMessage(TimeStampedModel):
     provider_snapshot = models.CharField(max_length=30, blank=True)
     evidence = models.JSONField(default=list, blank=True)
     tool_trace = models.JSONField(default=list, blank=True)
+    rating = models.JSONField(default=dict, blank=True)
     tool_result = models.JSONField(default=dict, blank=True)
     prompt_tokens = models.PositiveIntegerField(null=True, blank=True)
     completion_tokens = models.PositiveIntegerField(null=True, blank=True)
@@ -284,3 +285,16 @@ class RagIndexRun(TimeStampedModel):
 
     class Meta:
         ordering = ("-created_at", "-id")
+
+
+class AssistantBenchmark(TimeStampedModel):
+    id = models.UUIDField(primary_key=True, default=uuid.uuid4, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE)
+    profile = models.ForeignKey(AssistantModelProfile, on_delete=models.SET_NULL, null=True)
+    model = models.CharField(max_length=255)
+    cases = models.JSONField(default=list)
+    results = models.JSONField(default=list)
+    status = models.CharField(max_length=12, default="READY")
+    conversation = models.OneToOneField(
+        AssistantConversation, on_delete=models.SET_NULL, null=True, related_name="benchmark"
+    )

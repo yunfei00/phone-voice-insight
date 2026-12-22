@@ -8,18 +8,26 @@ defineProps<{ items: AssistantEvidenceItem[] }>()
 <template>
   <div v-if="items.length" class="evidence-list">
     <div class="evidence-heading">引用证据 · {{ items.length }}</div>
-    <article
-      v-for="item in items"
-      :key="`${item.review_id}-${item.source_url}`"
-      class="evidence-item"
-    >
-      <div class="evidence-title">{{ item.title || '用户反馈' }}</div>
-      <p>{{ item.content }}</p>
-      <a v-if="item.source_url" :href="item.source_url" target="_blank" rel="noopener noreferrer">
-        <el-icon><Link /></el-icon>查看原始帖子
-      </a>
-      <span v-else>原帖链接不可用，展示系统已保存内容</span>
-    </article>
+    <details :open="items.length <= 3">
+      <summary v-if="items.length > 3">展开或收起原文</summary>
+      <article
+        v-for="item in items"
+        :key="`${item.review_id}-${item.source_url}`"
+        class="evidence-item"
+      >
+        <div class="evidence-title">{{ item.title || '用户反馈' }}</div>
+        <p>{{ item.content }}</p>
+        <a
+          v-if="item.source_url && /^https?:\/\//i.test(item.source_url)"
+          :href="item.source_url"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          <el-icon><Link /></el-icon>查看原始帖子
+        </a>
+        <span v-else>原帖链接不可用，展示系统已保存内容</span>
+      </article>
+    </details>
   </div>
 </template>
 
@@ -46,11 +54,11 @@ defineProps<{ items: AssistantEvidenceItem[] }>()
   font-weight: 600;
 }
 .evidence-item p {
-  display: -webkit-box;
+  white-space: pre-wrap;
   overflow: hidden;
   margin: 6px 0;
   color: #96adc6;
-  -webkit-line-clamp: 3;
+  overflow-wrap: anywhere;
   -webkit-box-orient: vertical;
 }
 .evidence-item a,

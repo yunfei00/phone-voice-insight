@@ -8,7 +8,7 @@ type Block = {
   type: 'heading' | 'list' | 'code' | 'paragraph' | 'table' | 'quote' | 'rule'
   text?: string
   level?: number
-  ordered?: boolean
+  ordered?: string
   cells?: string[][]
 }
 
@@ -90,7 +90,7 @@ const blocks = computed<Block[]>(() => {
     }
     const list = /^(?:[-*+]\s+|(\d+)\.\s+)(.+)$/.exec(trimmed)
     if (list) {
-      result.push({ type: 'list', text: list[2], ordered: Boolean(list[1]) })
+      result.push({ type: 'list', text: list[2], ordered: list[1] })
       i++
       continue
     }
@@ -145,7 +145,7 @@ const blocks = computed<Block[]>(() => {
         </table>
       </div>
       <div v-else-if="block.type === 'list'" class="list-item">
-        <span class="bullet" /><span
+        <span v-if="block.ordered">{{ block.ordered }}.</span><span v-else class="bullet" /><span
           ><template v-for="(part, n) in inlineParts(block.text || '')" :key="n"
             ><strong v-if="part.strong">{{ part.text }}</strong
             ><em v-else-if="part.emphasis">{{ part.text }}</em

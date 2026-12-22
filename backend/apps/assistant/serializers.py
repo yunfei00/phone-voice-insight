@@ -142,6 +142,7 @@ class AssistantMessageSerializer(serializers.ModelSerializer):
             "provider_snapshot",
             "evidence",
             "tool_result",
+            "rating",
             "prompt_tokens",
             "completion_tokens",
             "total_tokens",

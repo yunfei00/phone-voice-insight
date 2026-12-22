@@ -1080,6 +1080,7 @@ export interface AssistantEvidenceItem {
 }
 
 export interface AssistantMessage {
+  rating?: { value?: string; reason?: string }
   id: string
   role: 'USER' | 'ASSISTANT' | 'SYSTEM'
   content: string
@@ -1099,6 +1100,7 @@ export interface AssistantMessage {
 }
 
 export interface AssistantStreamEvent {
+  round?: number
   type: 'start' | 'status' | 'tool' | 'delta' | 'reset' | 'done' | 'cancelled' | 'error'
   message_id?: string
   content?: string
