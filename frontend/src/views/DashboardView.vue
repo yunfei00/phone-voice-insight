@@ -425,7 +425,7 @@ onBeforeUnmount(() => {
     <header class="dashboard-hero">
       <div>
         <p class="eyebrow">PHONE VOICE INTELLIGENCE · V1.0</p>
-        <h1>手机用户声音智能驾驶舱</h1>
+        <h1>手机用户声音</h1>
         <p>全自动采集 · AI 智能识别 · 用户问题洞察</p>
       </div>
       <div class="hero-actions">

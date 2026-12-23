@@ -48,7 +48,7 @@ const assistantMode = computed(() => route.path === '/ai-assistant')
 const mobileMenuOpen = ref(false)
 const sidebarCollapsed = ref(initialSidebarCollapsed())
 const baseNavigationItems = [
-  { path: '/dashboard', label: '智能驾驶舱', icon: Monitor },
+  { path: '/dashboard', label: '手机用户声音', icon: Monitor },
   { path: '/communication-dashboard', label: '通信智能看板', icon: TrendCharts },
   { path: '/ai-assistant', label: 'AI智能助手', icon: ChatDotRound },
   { path: '/comparison', label: '产品对比中心', icon: TrendCharts },

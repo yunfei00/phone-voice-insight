@@ -270,7 +270,7 @@ describe('V1 Dashboard pages', () => {
   it('驾驶舱加载真实指标并提供下钻与全屏入口', async () => {
     const { app, container } = mount(DashboardView)
     await flush()
-    expect(container.textContent).toContain('手机用户声音智能驾驶舱')
+    expect(container.textContent).toContain('手机用户声音')
     expect(container.textContent).toContain('25.0%')
     expect(getDashboardOverview).toHaveBeenCalled()
     expect(container.textContent).toContain('全屏投屏')

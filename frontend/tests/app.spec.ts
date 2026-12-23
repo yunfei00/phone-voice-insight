@@ -132,7 +132,7 @@ vi.mock('@/api', () => ({
 }))
 
 const expectedNavigationLabels = [
-  '智能驾驶舱',
+  '手机用户声音',
   '通信智能看板',
   'AI智能助手',
   '产品对比中心',
@@ -185,7 +185,7 @@ describe('App', () => {
     const { app, container } = await mountApp()
 
     expect(container.textContent).toContain('Phone Voice Insight')
-    expect(container.textContent).toContain('智能驾驶舱')
+    expect(container.textContent).toContain('手机用户声音')
     expect(container.textContent).toContain('数据状态正常')
     const navigationLabels = Array.from(container.querySelectorAll('.nav-menu .el-menu-item')).map(
       (item) => item.textContent?.trim(),
@@ -266,7 +266,7 @@ describe('App', () => {
 
     const activeItems = Array.from(container.querySelectorAll('.nav-menu .el-menu-item.is-active'))
     expect(activeItems).toHaveLength(1)
-    expect(activeItems[0]?.textContent?.trim()).toBe('智能驾驶舱')
+    expect(activeItems[0]?.textContent?.trim()).toBe('手机用户声音')
 
     const navigationLabels = Array.from(container.querySelectorAll('.nav-menu .el-menu-item')).map(
       (item) => item.textContent?.trim(),
