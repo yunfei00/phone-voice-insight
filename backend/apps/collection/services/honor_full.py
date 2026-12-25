@@ -748,6 +748,21 @@ def run_honor_full_chunk(
                             recovery.success(previous)
                             previous = {}
                         entry = recovery.defer(previous, exc)
+                        # A repeatedly limited detail must not keep the entrance alive forever.
+                        # Preserve its error and reply checkpoint for explicit backfill.
+                        if entry["attempts"] >= max_attempts:
+                            item.attempts = max(item.attempts, max_attempts)
+                            item.status = DiscoveryStatus.FAILED
+                            item.retry_at = None
+                            item.last_error = f"{exc.code}: {exc}"
+                            item.save()
+                            failed += 1
+                            if was_retry:
+                                retry_count += 1
+                            checkpoint["retry_count"] = retry_count
+                            if checkpoint.get("resume_at"):
+                                return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
+                            continue
                         item.retry_at = datetime.fromisoformat(entry["due"])
                         item.listing_data["_access_retry"] = entry
                         item.last_error = f"{exc.code}: {exc}"
@@ -803,10 +818,16 @@ def run_honor_full_chunk(
         if pending.exclude(retry_at__gt=timezone.now()).exists():
             checkpoint["phase"] = "collection"
             return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
-        if task.discovered_threads.filter(status=DiscoveryStatus.FAILED, attempts__lt=max_attempts).exists():
+        retryable = task.discovered_threads.filter(status=DiscoveryStatus.FAILED, attempts__lt=max_attempts)
+        eligible = retryable.exclude(retry_at__gt=timezone.now()) if shared else retryable
+        if eligible.exists():
             checkpoint["phase"] = "retry"
             return FullChunkResult(checkpoint, inserted, duplicates, failed, True, False, {})
         due_times = [entry["due"] for entry in recovery.pages.values()]
+        if shared:
+            next_failed = retryable.filter(retry_at__gt=timezone.now()).order_by("retry_at").values_list("retry_at", flat=True).first()
+            if next_failed:
+                due_times.append(next_failed.isoformat())
         first_retry = pending.order_by("retry_at").values_list("retry_at", flat=True).first()
         if first_retry:
             due_times.append(first_retry.isoformat())
